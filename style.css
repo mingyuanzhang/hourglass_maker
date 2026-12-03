@@ -4,11 +4,6 @@ main { display: flex; height: 100vh; }
 #view { flex: 1; min-width: 0; height: 100%; display: block; touch-action: none; }
 aside { width: 330px; padding: 16px 18px; overflow-y: auto; background: #211d1a; border-left: 1px solid #3a332d; }
 h1 { margin: 0 0 10px; font-size: 20px; font-weight: 600; letter-spacing: 0.02em; }
-#levels { display: grid; gap: 4px; margin-bottom: 10px; }
-.level { display: flex; justify-content: space-between; text-align: left; }
-.level.on { background: #4a3a2a; border-color: #c89a5a; }
-.stars { color: #ffc861; letter-spacing: 1px; }
-.stars.big { font-size: 18px; }
 button { background: #302a25; color: inherit; border: 1px solid #4a423a; border-radius: 6px; padding: 6px 10px; font: inherit; cursor: pointer; }
 button:hover { background: #3b342e; }
 button.primary { background: #8a5a2a; border-color: #b07a40; }
@@ -19,7 +14,8 @@ section { margin: 12px 0; padding-top: 12px; border-top: 1px solid #3a332d; }
 .row { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; }
 .row span:first-child { color: #b5a898; }
 label { display: flex; justify-content: space-between; color: #b5a898; }
-input[type=range] { width: 100%; }
+input[type=range] { flex: 1; min-width: 0; }
+#holenum { flex: 0 0 64px; }
 input[type=number], select { flex: 1; background: #171412; color: inherit; border: 1px solid #4a423a; border-radius: 6px; padding: 5px; font: inherit; }
 .hint { color: #b5a898; font-size: 13px; }
 .bad { color: #ff8a70; }
@@ -30,3 +26,5 @@ summary { cursor: pointer; color: #d8c8b4; }
 ol { padding-left: 18px; font-size: 13px; color: #cfc2b2; }
 kbd { font: 11px ui-monospace, monospace; background: #171412; border: 1px solid #4a423a; border-radius: 3px; padding: 0 3px; color: #b5a898; }
 .keys { font-size: 12px; color: #9a8d7e; }
+.warn { color: #ffb39e; font-size: 13px; }
+.warn p { margin: 4px 0; }

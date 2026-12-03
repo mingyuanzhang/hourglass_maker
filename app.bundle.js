@@ -4,31 +4,23 @@
 const modules = {};
 // src/model.js
 modules.model = (() => {
-// The hourglass is one print: two bulbs that share a neck. The narrowest point
-// of the neck (the throat) is the hole the salt runs through, and the walls
-// funnel into it at 45° or steeper, so no salt is left on a ledge. One end is
-// a flat floor (on the print bed); the other is a threaded opening for pouring
-// the salt in, closed by a flat screw-in plug. Inside, both bulbs have the same
-// shape: the inside radius R(s) is stored every DS mm, where s is the distance
-// from the throat (s = 0) to the end of a bulb (s = height).
+// The hourglass is one closed print: two bulbs that share a neck. The
+// narrowest point of the neck (the throat) is the hole the salt runs through.
+// One end is a flat floor (on the print bed); the other end is left open for
+// pouring the salt in, then sealed by gluing on a flat disk. Inside, both bulbs
+// have the same shape: the inside radius R(s) is stored every DS mm, where s is
+// the distance from the throat (s = 0) to the end of a bulb (s = height).
+// The shape is free: no angle or size rules. Walls flatter than 45° are
+// allowed, and the panel warns that they print with sag (see print.js).
 
 const DS = 0.5;            // profile spacing, mm
 const THROAT = 0.5;        // straight land at the throat on each side, mm
 const WALL = 1.6;          // wall thickness, mm (4 lines of 0.4 mm)
-const NECK_OUT = 7.5;      // the outside of the neck is at least this radius, so it is not a weak point, mm
-const OPEN_MIN = 8;        // the ends are at least this radius, so salt pours in, mm
-// Thread sizes follow the screws in ../python3d that print and turn: a coarse
-// triangular thread, 1.2 mm deep, with 0.5 mm of radial clearance.
-const THREAD_LEN = 10;     // threaded collar above the top bulb, mm
-const THREAD_P = 3;        // thread pitch, mm (flanks 39° from vertical: printable)
-const THREAD_H = 1.2;      // thread depth, mm
-const THREAD_CLR = 0.5;    // radial clearance between plug and collar, mm
-const NOSE = 1.5;          // plain lead-in at the collar rim and the plug tip, so they line up before the threads meet, mm
-const HEAD = 2.4;          // plug head thickness, mm
-// Each end beyond its bulb: collar and plug head on top, and a solid copy of
-// them at the bottom (fake head and seam), so the outside looks symmetric.
-const END = THREAD_LEN + HEAD;
-const MAX_SLOPE = 1;       // |dR/ds| ≤ 1: walls within 45° of vertical, printable without support
+const CAP = 2;             // floor and glued-on disk thickness, mm
+const END = CAP;           // each end beyond its bulb
+const MAX_R = 120;         // keeps the glass on screen, mm
+const MAX_H = 150;         // bulb height limit, same reason, mm
+const MIN_H = 4;
 
 // Table salt. Grain size and bulk density are typical for fine table salt;
 // the angle of repose is the slope of a heap of it.
@@ -50,25 +42,32 @@ function flowRate(D, calibration = 1, salt = SALT) {
 }
 
 // Beverloo's law holds only once the hole is wide enough that grains cannot
-// bridge it. Real table salt (cubic, a little sticky in damp air) jammed in a
-// printed 3 mm hole, so holes start at 4 mm and under ten grains is flagged.
-const MIN_HOLE = 4.0, MAX_HOLE = 6.0;
+// bridge it. Real table salt jammed in a printed 3 mm hole, so any hole under
+// ten grains (4 mm) is flagged. It is a warning, not a limit.
+const MIN_HOLE = 1;
+const MAX_HOLE = 30;
 const jamRisk = (D, salt = SALT) => D < 10 * salt.grain;
 
 class Glass {
-  constructor(height = 42, R = null, neck = MIN_HOLE / 2) {
+  constructor(height = 40, R = null, neck = 2) {
     this.height = height;
     this.neck = neck;                 // throat radius = half the hole
     if (R) this.R = Float64Array.from(R);
     else {
-      const n = Math.round(height / DS) + 1;
-      this.R = new Float64Array(n);
-      for (let i = 0; i < n; i++) {
-        const u = i * DS / height;
-        this.R[i] = neck + 16 * Math.sin(Math.PI * Math.min(1, u * 0.85 + 0.05)) + 4;
+      // Default: a 45° funnel, a round bulb, a 45° shoulder to the opening,
+      // smoothed. It prints without sag.
+      const n = Math.round(height / DS) + 1, rb = neck + 16, rc = neck + 8;
+      let R = new Float64Array(n);
+      for (let i = 0; i < n; i++) { const s = i * DS; R[i] = Math.min(rb, neck + Math.max(0, s - THROAT), rc + (height - s)); }
+      for (let pass = 0; pass < 6; pass++) {
+        const S = R.slice();
+        for (let i = 1; i < n - 1; i++) S[i] = (R[i - 1] + R[i] + R[i + 1]) / 3;
+        R = S;
       }
+      for (let i = 0; i < n; i++) R[i] = Math.min(R[i], neck + Math.max(0, i * DS - THROAT));
+      this.R = R;
     }
-    this.enforce(-1, Infinity);
+    this.enforce();
   }
   clone() { return new Glass(this.height, this.R, this.neck); }
   get D() { return 2 * this.neck; }
@@ -79,32 +78,14 @@ class Glass {
     if (i >= this.n - 1) return this.R[this.n - 1];
     return this.R[i] + (this.R[i + 1] - this.R[i]) * (x - i);
   }
-  slope(i) {
-    const a = this.R[Math.max(0, i - 1)], b = this.R[Math.min(this.n - 1, i + 1)];
-    return (b - a) / (DS * (Math.min(this.n - 1, i + 1) - Math.max(0, i - 1)));
-  }
 
-  // Keep the throat at the hole's radius, every radius inside [throat, maxR],
-  // every wall within 45° of vertical (which is also steeper than salt's
-  // repose, so the funnel drains), and the end wide enough to pour salt in.
-  // The anchor (the sample being pulled) wins: the rest of the wall gives way
-  // around it, like hot glass.
-  enforce(anchor, maxR) {
-    const R = this.R, n = this.n, th = Math.round(THROAT / DS), step = MAX_SLOPE * DS, r0 = this.neck;
-    for (let i = 0; i < n; i++) R[i] = i <= th ? r0 : Math.min(maxR, Math.max(r0, R[i]));
-    if (anchor > th) R[anchor] = Math.min(R[anchor], r0 + (anchor - th) * step);
-    for (let pass = 0; pass < 3; pass++) {
-      if (anchor > th) {
-        for (let i = anchor + 1; i < n; i++) R[i] = Math.min(R[i - 1] + step, Math.max(R[i - 1] - step, R[i]));
-        for (let i = anchor - 1; i > th; i--) R[i] = Math.min(R[i + 1] + step, Math.max(R[i + 1] - step, R[i]));
-      }
-      for (let i = th + 1; i < n; i++) R[i] = Math.min(R[i - 1] + step, Math.max(R[i - 1] - step, R[i]));
-    }
-    // The opening: raise the end to OPEN_MIN with a 45° cone (keeps the slope rule).
-    const open = Math.min(OPEN_MIN, maxR);
-    for (let i = n - 1; i > th; i--) R[i] = Math.max(R[i], Math.min(open - (n - 1 - i) * step, r0 + (i - th) * step));
+  // The throat is the hole, and the narrowest point: every radius is at least
+  // the hole's. That is the only rule (plus a size cap to stay on screen).
+  enforce(maxR = MAX_R) {
+    const R = this.R, th = Math.round(THROAT / DS), r0 = this.neck;
+    for (let i = 0; i < this.n; i++) R[i] = i <= th ? r0 : Math.min(Math.max(maxR, r0), Math.max(r0, R[i]));
   }
-  setNeck(r, maxR) { this.neck = r; this.enforce(-1, maxR); }
+  setNeck(r, maxR) { this.neck = r; this.enforce(maxR); }
 
   // Pull the wall at s towards radius target, with a soft falloff of width sigma.
   pull(s, target, sigma, maxR) {
@@ -114,23 +95,39 @@ class Glass {
       const w = Math.exp(-((((i - i0) * DS) / sigma) ** 2));
       this.R[i] += w * delta;
     }
-    this.enforce(i0, maxR);
+    this.enforce(maxR);
   }
 
   // Stretch or squash the bulb to a new height.
   setHeight(h, maxR) {
-    h = Math.max(16, h);
+    h = Math.min(MAX_H, Math.max(MIN_H, h));
     const old = this, n = Math.round(h / DS) + 1, R = new Float64Array(n);
     for (let i = 0; i < n; i++) R[i] = old.r(i * DS * old.height / h);
     this.height = (n - 1) * DS;
     this.R = R;
-    this.enforce(-1, maxR);
+    this.enforce(maxR);
   }
 
+  // Outside radius at each sample: the wall is WALL thick measured square to
+  // it, at any angle (the envelope of WALL circles round the inside profile;
+  // the other bulb is the mirror image across the throat).
+  outer() {
+    const R = this.R, n = this.n, k = Math.ceil(WALL / DS), O = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      let o = 0;
+      for (let d = -k; d <= k; d++) {
+        const j = Math.abs(i + d), h = d * DS;
+        if (j >= n || Math.abs(h) > WALL) continue;
+        o = Math.max(o, R[j] + Math.sqrt(WALL * WALL - h * h));
+      }
+      O[i] = o;
+    }
+    return O;
+  }
   maxRadius() { return Math.max(...this.R); }
-  outerWidth() { return 2 * (this.maxRadius() + WALL); }
+  outerWidth() { return 2 * Math.max(...this.outer()); }
   endRadius() { return this.R[this.n - 1]; }
-  // Two bulbs and two ends (the real plug end and its copy).
+  // Two bulbs, the floor and the glued-on disk.
   totalHeight() { return 2 * (this.height + END); }
 
   // Inside volume of one half up to s = top, mm³.
@@ -226,74 +223,47 @@ function stateAt(glass, fill, D, grams) {
   return { zc, up };
 }
 
-return { DS, THROAT, WALL, NECK_OUT, OPEN_MIN, THREAD_LEN, THREAD_P, THREAD_H, THREAD_CLR, NOSE, HEAD, END, MAX_SLOPE, SALT, flowRate, MIN_HOLE, jamRisk, Glass, upperArea, upperVolume, lowerArea, lowerVolume, fillForMass, massForFill, plan, stateAt };
+return { DS, THROAT, WALL, CAP, END, MAX_R, MAX_H, MIN_H, SALT, flowRate, MIN_HOLE, MAX_HOLE, jamRisk, Glass, upperArea, upperVolume, lowerArea, lowerVolume, fillForMass, massForFill, plan, stateAt };
 })();
 
 // src/print.js
 modules.print = (() => {
-const { WALL, END, DS, NECK_OUT, THREAD_LEN, THREAD_P, THREAD_H, THREAD_CLR, HEAD, NOSE } = modules.model;
+const { WALL, CAP, DS } = modules.model;
 // Printed parts, in millimetres, Z up, each standing on Z = 0.
-// - Body (one print): floor on the bed, lower bulb, throat, upper bulb, and a
-//   collar with an inside thread at the top. No supports: every wall is
-//   within 45° of vertical, and the top is open.
-// - Plug: a flat knurled head on the bed with a threaded shank that screws
-//   into the collar. Its face sits flush with the end of the upper bulb.
+// - Body (one print): floor on the bed, lower bulb, throat, upper bulb, and
+//   an open top: the end of the upper bulb is the fill hole, with a flat rim.
+// - Disk: flat, as wide as the rim. Pour the salt in, then glue it on.
 const PETG = 0.00127;                      // g/mm³
-const SEG = 128, TZ = 0.125;                      // angular segments; z step along threads
+const SEG = 128;                                  // angular segments
 
-// 0 → 1 → 0 over one pitch: the thread's tooth.
-const tooth = x => 1 - Math.abs(2 * (x - Math.floor(x)) - 1);
-// Same helix for collar and plug (a flipped plug keeps its handedness).
-const phase = (a, z) => z / THREAD_P - a / (2 * Math.PI);
-
-// Outside radius of the wall over inside radius R with slope k.
-function outerAt(glass, i) {
-  const s = i * DS, k = s <= 0.5 ? 0 : glass.slope(i);
-  return Math.max(glass.R[i] + WALL * Math.hypot(1, k), NECK_OUT);
-}
-
-// Closed cross-section of the body as (r, z, tag) points: from the axis on the
-// bed, up the outside, over the collar rim, down the inside to the floor.
-// Points tagged 'in' get the inside thread when revolved.
+// Closed cross-section of the body as (r, z) points: from the axis on the
+// bed, up the outside, across the top rim, down the inside to the floor.
 function bodyProfile(glass) {
-  const H = glass.height, n = glass.n, Ro = glass.endRadius();
-  const zt = END + H;                              // throat height
-  const zTop = END + 2 * H + THREAD_LEN, Rh = Ro + WALL;
+  const H = glass.height, n = glass.n, O = glass.outer();
+  const zt = CAP + H;                                // throat height
   const outer = [], inner = [];
-  for (let i = n - 1; i >= 0; i--) { outer.push([outerAt(glass, i), zt - i * DS]); inner.push([glass.R[i], zt - i * DS]); }
-  for (let i = 1; i < n; i++) { outer.push([outerAt(glass, i), zt + i * DS]); inner.push([glass.R[i], zt + i * DS]); }
-  const collar = [];
-  // From the bulb, a 45° ring narrows to the ridge tips, so the thread starts
-  // at full depth on top of it instead of hanging a ledge. The thread stops
-  // NOSE short of the rim: a plain bore for the plug to enter.
-  for (let z = zTop; z > zt + H + 1e-9; z -= TZ) {
-    const u = z - zt - H;
-    collar.push(u <= THREAD_H ? [Ro - u, z, 'in', 0] : [Ro, z, 'in', u > THREAD_LEN - NOSE ? 0 : 1]);
+  for (let i = n - 1; i >= 0; i--) { outer.push([O[i], zt - i * DS]); inner.push([glass.R[i], zt - i * DS]); }
+  for (let i = 1; i < n; i++) { outer.push([O[i], zt + i * DS]); inner.push([glass.R[i], zt + i * DS]); }
+  return [[0, 0], [O[n - 1], 0], ...thin(outer), ...thin(inner.reverse()), [0, CAP]];
+}
+
+// The lid: a flat disk as wide as the body's rim.
+const diskRadius = glass => glass.outer()[glass.n - 1];
+const diskProfile = glass => [[0, 0], [diskRadius(glass), 0], [diskRadius(glass), CAP], [0, CAP]];
+
+// Edges of a profile that face down more than `limitDeg` from vertical, off
+// the bed: printed in the air, they sag. Inside the closed glass a support
+// could never be taken out, so the game only warns about them.
+// The profile runs anticlockwise, so an edge's outward normal is (dz, -dr).
+function overhangEdges(profile, limitDeg = 46) {
+  const lim = Math.sin(limitDeg * Math.PI / 180), out = [];
+  for (let i = 0; i < profile.length; i++) {
+    const [r1, z1] = profile[i], [r2, z2] = profile[(i + 1) % profile.length];
+    const l = Math.hypot(r2 - r1, z2 - z1);
+    if (l < 1e-12 || Math.max(z1, z2) < 1e-6) continue;
+    if ((r2 - r1) / l > lim) out.push([r1, z1, r2, z2]);
   }
-  // The bottom end copies the top from outside: a knurled fake head, a groove
-  // where the plug's seam would be, a plain collar, then a 45° step out to the bulb.
-  const g = 0.4, o0 = outer[0][0];
-  const fake = [[Rh, 0, 'knurl'], [Rh, HEAD - g, 'knurl'], [Rh - g, HEAD], [Rh, HEAD + g], [Rh, END - (o0 - Rh)]];
-  const pts = [[0, 0], ...fake, ...thin(outer), [Rh, zt + H], [Rh, zTop], ...collar, ...thin(inner.reverse()), [0, END]];
-  return pts;
-}
-
-const PLUG_LEN = THREAD_LEN - 0.4;
-// The plug, head down: (r, z, tag); 'out' gets the outside thread, 'knurl' the grip.
-function plugProfile(glass) {
-  const Ro = glass.endRadius(), Rh = Ro + WALL, Rs = Ro - THREAD_CLR, top = HEAD + PLUG_LEN;
-  const pts = [[0, 0], [Rh, 0, 'knurl'], [Rh, HEAD, 'knurl'], [Rs, HEAD]];
-  // Thread from the head to NOSE short of the tip; the nose is plain, at the thread's root.
-  for (let z = HEAD + TZ; z < top - 1e-9; z += TZ) pts.push([Rs, z, 'out', z > top - NOSE ? 0 : 1]);
-  pts.push([Rs - THREAD_H, top], [0, top]);
-  return pts;
-}
-
-function warp(a, [r, z, tag, amp = 1]) {
-  if (tag === 'in') return r - amp * THREAD_H * tooth(phase(a, z));
-  if (tag === 'out') return amp ? r - THREAD_H * tooth(phase(a, z)) : r - THREAD_H;
-  if (tag === 'knurl') return r - 0.5 * (0.5 + 0.5 * Math.cos(30 * a));
-  return r;
+  return out;
 }
 
 // Drop points that lie on a straight line between their neighbours.
@@ -317,7 +287,7 @@ function lathe(profile, seg = SEG) {
   for (let k = 0; k < seg; k++) {
     const a = k / seg * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a);
     for (let j = 1; j < M - 1; j++) {
-      const r = warp(a, profile[j]);
+      const r = profile[j][0];
       positions.push(r * c, r * s, profile[j][1]);
     }
   }
@@ -341,14 +311,8 @@ function orient(mesh) {
   return mesh;
 }
 
-// The profile as cut at angle a, with threads and grip (for drawing).
-const sectionAt = (profile, a) => profile.map(pt => [warp(a, pt), pt[1]]);
-
-// The profile with threads at their average depth (for volume).
-const meanSection = profile => profile.map(([r, z, tag, amp = 1]) => [tag === 'in' ? r - amp * THREAD_H / 2 : tag === 'out' ? r - (amp ? THREAD_H / 2 : THREAD_H) : tag === 'knurl' ? r - 0.25 : r, z]);
-
 const bodyMesh = glass => lathe(bodyProfile(glass));
-const plugMesh = glass => lathe(plugProfile(glass));
+const diskMesh = glass => lathe(diskProfile(glass));
 
 function translate(mesh, dx, dy) {
   const p = Float64Array.from(mesh.positions);
@@ -368,15 +332,15 @@ function merge(meshes) {
   return { positions, indices };
 }
 
-// Everything for one hourglass on one plate: the body and its plug.
+// Everything for one hourglass on one plate: the body and its disk.
 function printSet(glass) {
-  const rb = glass.maxRadius() + WALL * Math.SQRT2, rp = glass.endRadius() + WALL;
-  return merge([bodyMesh(glass), translate(plugMesh(glass), rb + 6 + rp, 0)]);
+  const rb = Math.max(...glass.outer()), rd = diskRadius(glass);
+  return merge([bodyMesh(glass), translate(diskMesh(glass), rb + 6 + rd, 0)]);
 }
 
-// Filament for body and plug, grams.
+// Filament for body and disk, grams.
 function filament(glass) {
-  return (sectionVolume(meanSection(bodyProfile(glass))) + sectionVolume(meanSection(plugProfile(glass)))) * PETG;
+  return (sectionVolume(bodyProfile(glass)) + sectionVolume(diskProfile(glass))) * PETG;
 }
 
 // Volume of revolution of a closed (r, z) polygon (Pappus, exact for polygons).
@@ -454,47 +418,13 @@ function toSTL(mesh, header = 'Hourglass print set. Units: mm.') {
   return buffer;
 }
 
-return { PETG, bodyProfile, PLUG_LEN, plugProfile, lathe, sectionAt, meanSection, bodyMesh, plugMesh, translate, merge, printSet, filament, sectionVolume, meshVolume, checkClosed, overhangs, toSTL };
-})();
-
-// src/levels.js
-modules.levels = (() => {
-// Timer challenges. Each fits a box (outside size, mm), runs for a target time,
-// and may fix the hole or cap the filament.
-const LEVELS = [
-  { id: 'half', name: 'Half a minute', target: 30, box: [70, 130], filament: 42,
-    hint: 'Pull the glass walls out or in, drag the salt line, then press Space to turn it over.' },
-  { id: 'minute', name: 'One minute', target: 60, box: [80, 150], filament: 65,
-    hint: 'More salt needs more room, and the heap underneath must not reach the neck.' },
-  { id: 'pocket', name: 'Pocket twenty', target: 20, box: [50, 106], hole: 4.0, filament: 35,
-    hint: 'The hole is fixed. Fit 30 g of salt in a pocket-sized glass.' },
-  { id: 'brush', name: 'Toothbrush', target: 120, box: [90, 170], hole: 4.0, filament: 106,
-    hint: 'Two minutes through a 4 mm hole. The heap below can choke the neck.' },
-  { id: 'tea', name: 'Tea steep', target: 180, box: [100, 190], filament: 136,
-    hint: 'Three minutes. The smallest hole needs the least salt; salt jams below 4 mm.' },
-  { id: 'egg', name: 'Soft-boiled egg', target: 300, box: [120, 220], filament: 194,
-    hint: 'Five minutes in a kitchen-sized glass, on a filament budget.' },
-];
-const FREE = { id: 'free', name: 'Free play', target: null, box: [150, 240], filament: Infinity,
-  hint: 'No target. Make any timer you like and print it.' };
-
-// Stars: 1 = runs empty (no choke) within 10 %, 2 = within 2 %, 3 = and on the filament budget.
-function stars(level, result, filamentGrams) {
-  if (!level.target || result.choked) return 0;
-  const err = Math.abs(result.time - level.target) / level.target;
-  if (err > 0.10) return 0;
-  if (err > 0.02) return 1;
-  return filamentGrams <= level.filament ? 3 : 2;
-}
-
-return { LEVELS, FREE, stars };
+return { PETG, bodyProfile, diskRadius, diskProfile, overhangEdges, lathe, bodyMesh, diskMesh, translate, merge, printSet, filament, sectionVolume, meshVolume, checkClosed, overhangs, toSTL };
 })();
 
 // src/app.js
 modules.app = (() => {
-const { Glass, WALL, END, THROAT, THREAD_LEN, HEAD, SALT, MIN_HOLE, MAX_HOLE, flowRate, jamRisk, plan, stateAt, fillForMass, massForFill } = modules.model;
-const { bodyProfile, plugProfile, sectionAt, PLUG_LEN, printSet, toSTL, filament } = modules.print;
-const { LEVELS, FREE, stars } = modules.levels;
+const { Glass, END, CAP, THROAT, SALT, MIN_HOLE, MAX_HOLE, MAX_R, flowRate, jamRisk, plan, stateAt, fillForMass, massForFill } = modules.model;
+const { bodyProfile, diskProfile, overhangEdges, printSet, toSTL, filament } = modules.print;
 const $ = id => document.getElementById(id);
 const store = {
   get(k, d) { try { const v = localStorage.getItem('hourglass.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
@@ -510,15 +440,13 @@ class App {
   constructor() {
     this.canvas = $('view');
     this.ctx = this.canvas.getContext('2d');
-    this.progress = store.get('stars', {});
     this.calibration = store.get('calibration', 1);
     this.speed = 4;
     this.sigma = 9;
     this.undo = [];
     this.particles = [];
     this.saltPattern = makeSaltPattern();
-    this.buildLevelList();
-    this.load(store.get('level', 'half'));
+    this.load();
     this.bind();
     this.resize();
     addEventListener('resize', () => this.resize());
@@ -526,55 +454,29 @@ class App {
     requestAnimationFrame(t => this.frame(t));
   }
 
-  // ---------- levels ----------
-  buildLevelList() {
-    const list = $('levels');
-    list.innerHTML = '';
-    for (const lv of [...LEVELS, FREE]) {
-      const b = document.createElement('button');
-      b.className = 'level';
-      b.dataset.id = lv.id;
-      const n = this.progress[lv.id] || 0;
-      b.innerHTML = `<span>${lv.name}</span><span class="stars">${lv.target ? '★'.repeat(n) + '☆'.repeat(3 - n) : ''}</span>`;
-      b.onclick = () => this.load(lv.id);
-      list.appendChild(b);
-    }
-  }
-  load(id) {
-    const lv = [...LEVELS, FREE].find(l => l.id === id) || LEVELS[0];
-    this.level = lv;
-    store.set('level', lv.id);
-    // 'design2': the one-piece glass. Older saves (washer version) are ignored,
+  // ---------- design ----------
+  load() {
+    // 'design3': the glued-disk glass. Older saves (levels, plugs) are ignored,
     // and a save with any bad number is dropped rather than breaking the page.
-    const saved = store.get('design2.' + lv.id, null);
+    const saved = store.get('design3', null);
     const ok = saved && [saved.height, saved.grams, saved.D].every(Number.isFinite) && saved.height > 0
       && Array.isArray(saved.R) && saved.R.length > 2 && saved.R.every(Number.isFinite);
     if (ok) {
-      this.D = lv.hole || Math.min(MAX_HOLE, Math.max(MIN_HOLE, saved.D));
+      this.D = Math.min(MAX_HOLE, Math.max(MIN_HOLE, saved.D));
       this.glass = new Glass(saved.height, saved.R, this.D / 2);
-      this.glass.enforce(-1, this.maxR());
-      this.grams = Math.min(saved.grams, massForFill(this.glass, this.glass.height));
+      this.grams = Math.max(0, Math.min(saved.grams, massForFill(this.glass, this.glass.height)));
     } else {
-      this.D = lv.hole || MIN_HOLE;
-      this.glass = new Glass(Math.min(40, this.maxHeight()), null, this.D / 2);
-      this.glass.enforce(-1, this.maxR());
+      this.D = 4;
+      this.glass = new Glass(40, null, this.D / 2);
       this.grams = Math.round(massForFill(this.glass, this.glass.height * 0.55));
     }
     this.undo = [];
     this.upside = false;
     this.reset();
-    for (const b of document.querySelectorAll('.level')) b.classList.toggle('on', b.dataset.id === lv.id);
-    $('goal').innerHTML = lv.target
-      ? `Runs for <b>${fmt(lv.target)}</b> · fits <b>${lv.box[0]} × ${lv.box[1]} mm</b> · filament ≤ <b>${lv.filament} g</b>${lv.hole ? ` · hole fixed at <b>${lv.hole} mm</b>` : ''}`
-      : `Any time · fits <b>${lv.box[0]} × ${lv.box[1]} mm</b>`;
-    $('hint').textContent = lv.hint;
-    $('hole').disabled = !!lv.hole;
-    $('hole').value = this.D;
     this.refresh();
   }
-  save() { store.set('design2.' + this.level.id, { height: this.glass.height, R: [...this.glass.R], grams: this.grams, D: this.D }); }
-  maxR() { return this.level.box[0] / 2 - WALL; }
-  maxHeight() { return this.level.box[1] / 2 - END; }
+  save() { store.set('design3', { height: this.glass.height, R: [...this.glass.R], grams: this.grams, D: this.D }); }
+  maxR() { return MAX_R; }
 
   // ---------- run ----------
   reset() { this.phase = 'edit'; this.t = 0; this.passed = 0; this.result = null; this.particles = []; this.flipT = 0; }
@@ -591,21 +493,16 @@ class App {
     this.phase = 'done';
     this.passed = this.plan.passes;
     this.t = this.plan.time;
-    const r = this.result = this.plan;
-    const fil = filament(this.glass);
-    const n = stars(this.level, r, fil);
-    if (n > (this.progress[this.level.id] || 0)) { this.progress[this.level.id] = n; store.set('stars', this.progress); this.buildLevelList(); }
-    for (const b of document.querySelectorAll('.level')) b.classList.toggle('on', b.dataset.id === this.level.id);
-    this.showResult(n, fil);
+    this.result = this.plan;
+    this.showResult();
   }
-  showResult(n, fil) {
-    const r = this.result, lv = this.level;
+  showResult() {
+    const r = this.result;
     const lines = [];
     if (r.choked) lines.push(`<b class="bad">Choked at ${fmt(r.time)}.</b> The heap below reached the neck with ${r.stuck.toFixed(1)} g still on top. Use less salt or give the bottom more room.`);
-    else lines.push(`Ran for <b>${fmt(r.time)}</b>${lv.target ? ` (target ${fmt(lv.target)}, ${((r.time / lv.target - 1) * 100).toFixed(1).replace(/^(\d)/, '+$1')} %)` : ''}.`);
+    else lines.push(`Ran for <b>${fmt(r.time)}</b>.`);
     if (r.residue > 0.3) lines.push(`${r.residue.toFixed(1)} g stayed behind on flat spots.`);
     if (r.jam) lines.push(`<span class="bad">A ${this.D} mm hole is under ten grains wide: real salt may jam.</span>`);
-    if (lv.target) lines.push(`<span class="stars big">${'★'.repeat(n)}${'☆'.repeat(3 - n)}</span> ${n === 3 ? 'Perfect.' : n === 2 ? `Over the ${lv.filament} g filament budget (${fil.toFixed(0)} g).` : n === 1 ? 'Within 10 %. Get within 2 % for two stars.' : 'Not within 10 % yet.'}`);
     $('result').innerHTML = lines.map(l => `<p>${l}</p>`).join('');
     $('result').hidden = false;
   }
@@ -633,7 +530,15 @@ class App {
     $('turn').onclick = () => this.start();
     $('skip').onclick = () => this.skip();
     for (const s of [1, 4, 16]) $('speed' + s).onclick = () => this.setSpeed(s);
-    $('hole').oninput = e => { this.D = +e.target.value; this.glass.setNeck(this.D / 2, this.maxR()); this.grams = Math.min(this.grams, massForFill(this.glass, this.glass.height)); this.edited(); };
+    const setHole = v => {
+      if (!(v > 0)) return;
+      this.D = Math.min(MAX_HOLE, Math.max(MIN_HOLE, v));
+      this.glass.setNeck(this.D / 2, this.maxR());
+      this.grams = Math.min(this.grams, massForFill(this.glass, this.glass.height));
+      this.edited();
+    };
+    $('hole').oninput = e => setHole(+e.target.value);
+    $('holenum').onchange = e => setHole(parseFloat(e.target.value));
     $('export').onclick = () => this.export();
     $('calibrate').onclick = () => this.calibrate();
     $('uncalibrate').onclick = () => { this.calibration = 1; store.set('calibration', 1); this.edited(); };
@@ -644,12 +549,13 @@ class App {
   popUndo() {
     const u = this.undo.pop();
     if (!u) return;
+    this.D = u.D;
     this.glass = new Glass(u.height, u.R, this.D / 2);
     this.grams = u.grams;
     this.edited();
   }
   pushUndo() {
-    this.undo.push({ height: this.glass.height, R: [...this.glass.R], grams: this.grams });
+    this.undo.push({ height: this.glass.height, R: [...this.glass.R], grams: this.grams, D: this.D });
     if (this.undo.length > 60) this.undo.shift();
   }
   edited() {
@@ -668,7 +574,7 @@ class App {
   pick([x, y]) {
     if (this.phase === 'run' || this.phase === 'flip') return null;
     const g = this.glass, half = y >= 0 ? 1 : -1, s = Math.abs(y), ax = Math.abs(x), tol = 10 / this.sc;
-    if (s > g.height - tol / 2 && s < g.height + THREAD_LEN + HEAD + tol && ax < g.maxRadius() + WALL + tol) return { kind: 'height', off: s - g.height };
+    if (s > g.height - tol / 2 && s < g.height + END + tol && ax < g.maxRadius() + 2 * tol) return { kind: 'height', off: s - g.height };
     const fill = this.fill();
     if (half > 0 && this.phase === 'edit' && Math.abs(s - fill) < 7 / this.sc && ax < g.r(fill)) return { kind: 'fill' };
     if (s > THROAT + 1 && s < g.height && Math.abs(ax - g.r(s)) < 14 / this.sc) return { kind: 'wall', s };
@@ -691,7 +597,7 @@ class App {
     if (this.drag.kind === 'wall') g.pull(this.drag.s, Math.abs(x), this.sigma, this.maxR());
     else if (this.drag.kind === 'height') {
       const grams = this.grams;
-      g.setHeight(Math.min(this.maxHeight(), s - this.drag.off), this.maxR());
+      g.setHeight(s - this.drag.off, this.maxR());
       this.grams = Math.min(grams, massForFill(g, g.height));
     } else if (this.drag.kind === 'fill') this.grams = massForFill(g, Math.max(0, Math.min(g.height, s)));
     this.grams = Math.min(this.grams, massForFill(g, g.height));
@@ -702,28 +608,29 @@ class App {
   // ---------- panel ----------
   refresh() {
     const g = this.glass, fil = filament(g);
-    const rate = flowRate(this.D, this.calibration);
+    const rate = flowRate(this.D, this.calibration), p = plan(g, this.fill(), this.D, this.calibration);
     $('holeval').textContent = `${this.D.toFixed(1)} mm`;
-    $('rate').textContent = `${rate.toFixed(2)} g/s${jamRisk(this.D) ? ' · may jam' : ''}`;
+    $('hole').value = this.D;
+    if (document.activeElement !== $('holenum')) $('holenum').value = this.D.toFixed(1);
+    $('runs').textContent = p.choked ? `chokes at ${fmt(p.time)}` : fmt(p.time);
+    $('runs').classList.toggle('bad', p.choked);
+    $('rate').textContent = `${rate.toFixed(2)} g/s`;
     $('salt').textContent = `${this.grams.toFixed(1)} g (${(this.grams / SALT.density / 1000).toFixed(1)} cm³)`;
     $('size').textContent = `${g.outerWidth().toFixed(0)} × ${g.totalHeight().toFixed(0)} mm`;
+    $('opening').textContent = `${(2 * g.endRadius()).toFixed(1)} mm`;
     $('fil').textContent = `${fil.toFixed(0)} g`;
-    $('fil').classList.toggle('bad', isFinite(this.level.filament) && fil > this.level.filament);
+    this.sags = overhangEdges(bodyProfile(g));
+    const warn = [];
+    if (jamRisk(this.D)) warn.push(`A ${this.D.toFixed(1)} mm hole is under ten grains of salt wide: real salt may jam.`);
+    if (p.choked) warn.push(`Too much salt: the heap below reaches the neck with ${p.stuck.toFixed(1)} g still on top.`);
+    if (p.residue > 0.3) warn.push(`${p.residue.toFixed(1)} g stays behind on walls flatter than salt's 34° slope.`);
+    if (this.sags.length) warn.push('Red walls are flatter than 45° and print in the air. Supports can\'t come out of a closed glass, so expect sag there.');
+    if (2 * g.endRadius() < 6) warn.push('The fill hole is narrow: pour slowly through a paper funnel.');
+    if (g.outerWidth() > 220 || g.totalHeight() > 250) warn.push('Bigger than most printer beds (about 220 × 220 × 250 mm).');
+    $('warn').innerHTML = warn.map(w => `<p>${w}</p>`).join('');
+    $('warn').hidden = !warn.length;
     $('cal').textContent = this.calibration === 1 ? 'Not calibrated: book values for table salt.' : `Your salt and print flow ×${this.calibration.toFixed(3)} the book rate.`;
     $('uncalibrate').hidden = this.calibration === 1;
-    $('predict').innerHTML = this.tuneAdvice();
-  }
-  // With the plug, the time is tuned by the salt: grams = target × rate.
-  tuneAdvice() {
-    const p = plan(this.glass, this.fill(), this.D, this.calibration), target = this.level.target;
-    let html = `With ${this.grams.toFixed(1)} g it runs <b>${fmt(p.time)}</b>.`;
-    if (target) {
-      const want = target * p.rate, room = massForFill(this.glass, this.glass.height), diff = want - this.grams;
-      const fits = !plan(this.glass, fillForMass(this.glass, want), this.D, this.calibration).choked && want <= room;
-      html += Math.abs(diff) < 0.05 ? ' Right on target.'
-        : ` For ${fmt(target)}, use <b>${want.toFixed(1)} g</b>: ${diff > 0 ? 'add' : 'take out'} ${Math.abs(diff).toFixed(1)} g through the plug.${fits ? '' : ' <span class="bad">That much will not fit: reshape the glass.</span>'}`;
-    }
-    return html;
   }
   calibrate() {
     const measured = parseFloat($('measured').value);
@@ -738,7 +645,7 @@ class App {
     const blob = new Blob([toSTL(mesh)], { type: 'model/stl' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `hourglass-${this.level.id}-${Math.round(this.grams)}g-${this.D.toFixed(1)}mm.stl`;
+    a.download = `hourglass-${Math.round(this.grams)}g-${this.D.toFixed(1)}mm.stl`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
@@ -767,24 +674,17 @@ class App {
   }
 
   draw(dt) {
-    const ctx = this.ctx, W = this.w, H = this.h, lv = this.level, g = this.glass;
-    const [bw, bh] = lv.box;
-    this.sc = Math.min((H - 110) / bh, (W - 60) / bw, 6);
+    const ctx = this.ctx, W = this.w, H = this.h, g = this.glass;
+    // Zoom to fit the glass, but hold still while it is being dragged.
+    const fit = this.fit = Math.min((H - 110) / (g.totalHeight() * 1.15 + 10), (W - 60) / (g.outerWidth() * 1.4 + 20), 8);
+    if (!this.sc || !isFinite(this.sc)) this.sc = fit;
+    else if (!this.drag) this.sc += (fit - this.sc) * Math.min(1, dt * 6);
     this.cx = W / 2; this.cy = H / 2 + 2;
     const sc = this.sc;
     ctx.clearRect(0, 0, W, H);
     const bg = ctx.createLinearGradient(0, 0, 0, H);
     bg.addColorStop(0, '#2b2622'); bg.addColorStop(1, '#171412');
     ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
-
-    // The box it has to fit in.
-    ctx.save();
-    ctx.setLineDash([6, 6]); ctx.strokeStyle = 'rgba(255,240,220,0.22)'; ctx.lineWidth = 1;
-    const by = this.cy;
-    ctx.strokeRect(this.cx - bw / 2 * sc, by - bh / 2 * sc, bw * sc, bh * sc);
-    ctx.restore();
-    ctx.fillStyle = 'rgba(255,240,220,0.35)'; ctx.font = '12px system-ui'; ctx.textAlign = 'left';
-    ctx.fillText(`${bw} × ${bh} mm`, this.cx - bw / 2 * sc + 4, by + bh / 2 * sc - 6);
 
     ctx.save();
     ctx.translate(this.cx, this.cy);
@@ -837,19 +737,26 @@ class App {
 
   drawGlass(ctx) {
     const g = this.glass, half = 0, zt = END + g.height, f = this.flipSign();
-    const zTop = END + 2 * g.height + THREAD_LEN;
-    const body = bodyProfile(g), plug = plugProfile(g);
-    const shape = (prof, a, sx, toY, fill, stroke) => {
+    const zTop = CAP + 2 * g.height;
+    const body = bodyProfile(g), disk = diskProfile(g);
+    const shape = (prof, toY, fill, stroke) => {
+      // One outline: the right half, then the left half back, so no line runs down the axis.
+      const outline = [...prof.map(([r, z]) => [r, z]), ...prof.slice().reverse().map(([r, z]) => [-r, z])];
       ctx.beginPath();
-      sectionAt(prof, a).forEach(([r, z], i) => { const X = sx * r, Y = f * toY(z); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+      outline.forEach(([X, z], i) => { const Y = f * toY(z); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
       ctx.closePath();
       ctx.fillStyle = fill; ctx.fill();
       ctx.lineWidth = 0.35; ctx.strokeStyle = stroke; ctx.stroke();
     };
-    for (const [sx, a] of [[1, 0], [-1, Math.PI]]) {
-      shape(body, a, sx, z => z - zt, 'rgba(190,225,245,0.30)', 'rgba(220,240,255,0.75)');
-      // The plug, screwed in: head out, face flush with the end of the bulb.
-      shape(plug, -a, sx, z => zTop + HEAD - z - zt, 'rgba(190,225,245,0.36)', 'rgba(220,240,255,0.75)');
+    shape(body, z => z - zt, 'rgba(190,225,245,0.30)', 'rgba(220,240,255,0.75)');
+    // The disk, glued over the fill hole.
+    shape(disk, z => zTop + z - zt, 'rgba(190,225,245,0.36)', 'rgba(220,240,255,0.75)');
+    // Walls that would print in the air (only shown while shaping).
+    if (this.phase === 'edit' && this.sags?.length) {
+      ctx.strokeStyle = 'rgba(255,90,70,0.95)'; ctx.lineWidth = 0.9; ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (const sx of [1, -1]) for (const [r1, z1, r2, z2] of this.sags) { ctx.moveTo(sx * r1, f * (z1 - zt)); ctx.lineTo(sx * r2, f * (z2 - zt)); }
+      ctx.stroke();
     }
     // A soft sheen inside each bulb, off to the left like a window light.
     for (const sy of [1, -1]) {
@@ -907,8 +814,7 @@ class App {
     const shown = this.phase === 'edit' || this.phase === 'flip' ? 0 : this.t;
     ctx.fillText(fmt(shown), 22, 44);
     ctx.font = '13px system-ui'; ctx.fillStyle = 'rgba(244,233,218,0.6)';
-    const sub = this.level.target ? `target ${fmt(this.level.target)}` : 'free play';
-    ctx.fillText(`${sub}${this.phase === 'run' ? ` · ${this.speed}× speed` : ''}`, 24, 64);
+    if (this.phase === 'run') ctx.fillText(`${this.speed}× speed`, 24, 64);
     if (this.phase === 'edit') {
       ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(244,233,218,0.55)';
       ctx.fillText('Drag the glass to shape it · drag the salt line · Space to turn it over', this.w / 2, this.h - 14);

@@ -11,18 +11,19 @@
   <canvas id="view"></canvas>
   <aside>
     <h1>Hourglass</h1>
-    <div id="levels"></div>
-    <p id="goal"></p>
-    <p id="hint" class="hint"></p>
+    <p class="hint">Free play: shape any glass, fill it, run it, print it.</p>
 
     <section>
       <label>Hole at the neck <span id="holeval"></span></label>
-      <input id="hole" type="range" min="4" max="6" step="0.1" value="4">
+      <div class="row"><input id="hole" type="range" min="1" max="30" step="0.1" value="4"><input id="holenum" type="number" min="1" max="30" step="0.1" value="4"> mm</div>
+      <div class="row"><span>Runs for</span><span id="runs"></span></div>
       <div class="row"><span>Salt flow</span><span id="rate"></span></div>
       <div class="row"><span>Salt</span><span id="salt"></span></div>
       <div class="row"><span>Size</span><span id="size"></span></div>
+      <div class="row"><span>Fill hole</span><span id="opening"></span></div>
       <div class="row"><span>Filament</span><span id="fil"></span></div>
     </section>
+    <section id="warn" class="warn" hidden></section>
 
     <section class="buttons">
       <button id="turn" class="primary">Turn over <kbd>Space</kbd></button>
@@ -37,21 +38,20 @@
       <details>
         <summary>Printing and filling</summary>
         <ol>
-          <li>Print in clear PETG or clear PLA, 0.2 mm layers, 4 walls, no supports. The plate has the hourglass (one piece, floor down, open at the top) and its plug (head down).</li>
-          <li>Dry fine table salt in a warm oven for 10 minutes. Weigh out the grams shown and pour it in through the top opening with a paper funnel.</li>
-          <li>Screw in the plug. A wrap of tape over the seam keeps damp air out.</li>
-          <li>Turn it over and time it. Enter the time below, and the game tells you how much salt to add or take out to hit the target.</li>
+          <li>Print in clear PETG or clear PLA, 0.2 mm layers, 4 walls, no supports. The plate has the hourglass (one piece, floor down, open at the top) and a flat disk.</li>
+          <li>Dry fine table salt in a warm oven for 10 minutes. Weigh out the grams shown and pour it in through the top with a paper funnel.</li>
+          <li>Before gluing, hold the disk on (or tape over the hole), turn it over and time it. Add or take out salt until the time suits you.</li>
+          <li>Glue the disk on with superglue or epoxy along the rim. Once it sets, the salt is sealed in for good.</li>
         </ol>
       </details>
       <details>
         <summary>Calibrate with your printed hourglass</summary>
         <p class="hint" id="cal"></p>
         <div class="row"><input id="measured" type="number" min="1" step="0.1" placeholder="seconds you measured"><button id="calibrate">Set</button></div>
-        <p class="hint" id="predict"></p>
-        <button id="uncalibrate" hidden>Back to book values</button>
+                <button id="uncalibrate" hidden>Back to book values</button>
       </details>
     </section>
-    <p class="keys">Drag a wall to blow it out or pinch it in. Scroll or <kbd>[</kbd> <kbd>]</kbd> changes the width you heat. Drag an end to stretch the glass. <kbd>Z</kbd> undoes.</p>
+    <p class="keys">Drag a wall to blow it out or pinch it in. Scroll or <kbd>[</kbd> <kbd>]</kbd> changes the width you heat. Drag an end to stretch the glass. Red walls print in the air. <kbd>Z</kbd> undoes.</p>
   </aside>
 </main>
 <script src="app.bundle.js"></script>

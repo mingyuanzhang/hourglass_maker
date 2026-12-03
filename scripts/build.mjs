@@ -3,13 +3,19 @@ import { readFile, writeFile } from 'node:fs/promises';
 // The modules have no dependencies. Each becomes a closure in one classic
 // script, so index.html also works from a file:// URL, where browsers refuse
 // to load ES modules.
-const FILES = ['model.js', 'print.js', 'levels.js', 'app.js'];
+const FILES = ['model.js', 'print.js', 'app.js'];
 
 export async function browserSource() {
   const parts = [];
   for (const file of FILES) {
     let src = await readFile(new URL(`../src/${file}`, import.meta.url), 'utf8');
     const names = [...src.matchAll(/^export (?:const|function|class) (\w+)/gm)].map(m => m[1]);
+    // The scan sees one name per line: `export const a = 1, b = 2` would lose b.
+    if (file !== 'app.js') {
+      const real = Object.keys(await import(new URL(`../src/${file}`, import.meta.url)));
+      const lost = real.filter(n => !names.includes(n));
+      if (lost.length) throw Error(`src/${file}: put each export on its own line (${lost.join(', ')})`);
+    }
     src = src.replace(/^import \{([^}]+)\} from '\.\/(\w+)\.js';\s*$/gm, (_, list, mod) => `const {${list}} = modules.${mod};`);
     src = src.replace(/^export /gm, '');
     parts.push(`// src/${file}\nmodules.${file.replace('.js', '')} = (() => {\n${src}\nreturn { ${names.join(', ')} };\n})();`);

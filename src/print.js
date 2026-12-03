@@ -1,67 +1,40 @@
-import { WALL, END, DS, NECK_OUT, THREAD_LEN, THREAD_P, THREAD_H, THREAD_CLR, HEAD, NOSE } from './model.js';
+import { WALL, CAP, DS } from './model.js';
 
 // Printed parts, in millimetres, Z up, each standing on Z = 0.
-// - Body (one print): floor on the bed, lower bulb, throat, upper bulb, and a
-//   collar with an inside thread at the top. No supports: every wall is
-//   within 45° of vertical, and the top is open.
-// - Plug: a flat knurled head on the bed with a threaded shank that screws
-//   into the collar. Its face sits flush with the end of the upper bulb.
+// - Body (one print): floor on the bed, lower bulb, throat, upper bulb, and
+//   an open top: the end of the upper bulb is the fill hole, with a flat rim.
+// - Disk: flat, as wide as the rim. Pour the salt in, then glue it on.
 export const PETG = 0.00127;                      // g/mm³
-const SEG = 128, TZ = 0.125;                      // angular segments; z step along threads
+const SEG = 128;                                  // angular segments
 
-// 0 → 1 → 0 over one pitch: the thread's tooth.
-const tooth = x => 1 - Math.abs(2 * (x - Math.floor(x)) - 1);
-// Same helix for collar and plug (a flipped plug keeps its handedness).
-const phase = (a, z) => z / THREAD_P - a / (2 * Math.PI);
-
-// Outside radius of the wall over inside radius R with slope k.
-function outerAt(glass, i) {
-  const s = i * DS, k = s <= 0.5 ? 0 : glass.slope(i);
-  return Math.max(glass.R[i] + WALL * Math.hypot(1, k), NECK_OUT);
-}
-
-// Closed cross-section of the body as (r, z, tag) points: from the axis on the
-// bed, up the outside, over the collar rim, down the inside to the floor.
-// Points tagged 'in' get the inside thread when revolved.
+// Closed cross-section of the body as (r, z) points: from the axis on the
+// bed, up the outside, across the top rim, down the inside to the floor.
 export function bodyProfile(glass) {
-  const H = glass.height, n = glass.n, Ro = glass.endRadius();
-  const zt = END + H;                              // throat height
-  const zTop = END + 2 * H + THREAD_LEN, Rh = Ro + WALL;
+  const H = glass.height, n = glass.n, O = glass.outer();
+  const zt = CAP + H;                                // throat height
   const outer = [], inner = [];
-  for (let i = n - 1; i >= 0; i--) { outer.push([outerAt(glass, i), zt - i * DS]); inner.push([glass.R[i], zt - i * DS]); }
-  for (let i = 1; i < n; i++) { outer.push([outerAt(glass, i), zt + i * DS]); inner.push([glass.R[i], zt + i * DS]); }
-  const collar = [];
-  // From the bulb, a 45° ring narrows to the ridge tips, so the thread starts
-  // at full depth on top of it instead of hanging a ledge. The thread stops
-  // NOSE short of the rim: a plain bore for the plug to enter.
-  for (let z = zTop; z > zt + H + 1e-9; z -= TZ) {
-    const u = z - zt - H;
-    collar.push(u <= THREAD_H ? [Ro - u, z, 'in', 0] : [Ro, z, 'in', u > THREAD_LEN - NOSE ? 0 : 1]);
+  for (let i = n - 1; i >= 0; i--) { outer.push([O[i], zt - i * DS]); inner.push([glass.R[i], zt - i * DS]); }
+  for (let i = 1; i < n; i++) { outer.push([O[i], zt + i * DS]); inner.push([glass.R[i], zt + i * DS]); }
+  return [[0, 0], [O[n - 1], 0], ...thin(outer), ...thin(inner.reverse()), [0, CAP]];
+}
+
+// The lid: a flat disk as wide as the body's rim.
+export const diskRadius = glass => glass.outer()[glass.n - 1];
+export const diskProfile = glass => [[0, 0], [diskRadius(glass), 0], [diskRadius(glass), CAP], [0, CAP]];
+
+// Edges of a profile that face down more than `limitDeg` from vertical, off
+// the bed: printed in the air, they sag. Inside the closed glass a support
+// could never be taken out, so the game only warns about them.
+// The profile runs anticlockwise, so an edge's outward normal is (dz, -dr).
+export function overhangEdges(profile, limitDeg = 46) {
+  const lim = Math.sin(limitDeg * Math.PI / 180), out = [];
+  for (let i = 0; i < profile.length; i++) {
+    const [r1, z1] = profile[i], [r2, z2] = profile[(i + 1) % profile.length];
+    const l = Math.hypot(r2 - r1, z2 - z1);
+    if (l < 1e-12 || Math.max(z1, z2) < 1e-6) continue;
+    if ((r2 - r1) / l > lim) out.push([r1, z1, r2, z2]);
   }
-  // The bottom end copies the top from outside: a knurled fake head, a groove
-  // where the plug's seam would be, a plain collar, then a 45° step out to the bulb.
-  const g = 0.4, o0 = outer[0][0];
-  const fake = [[Rh, 0, 'knurl'], [Rh, HEAD - g, 'knurl'], [Rh - g, HEAD], [Rh, HEAD + g], [Rh, END - (o0 - Rh)]];
-  const pts = [[0, 0], ...fake, ...thin(outer), [Rh, zt + H], [Rh, zTop], ...collar, ...thin(inner.reverse()), [0, END]];
-  return pts;
-}
-
-export const PLUG_LEN = THREAD_LEN - 0.4;
-// The plug, head down: (r, z, tag); 'out' gets the outside thread, 'knurl' the grip.
-export function plugProfile(glass) {
-  const Ro = glass.endRadius(), Rh = Ro + WALL, Rs = Ro - THREAD_CLR, top = HEAD + PLUG_LEN;
-  const pts = [[0, 0], [Rh, 0, 'knurl'], [Rh, HEAD, 'knurl'], [Rs, HEAD]];
-  // Thread from the head to NOSE short of the tip; the nose is plain, at the thread's root.
-  for (let z = HEAD + TZ; z < top - 1e-9; z += TZ) pts.push([Rs, z, 'out', z > top - NOSE ? 0 : 1]);
-  pts.push([Rs - THREAD_H, top], [0, top]);
-  return pts;
-}
-
-function warp(a, [r, z, tag, amp = 1]) {
-  if (tag === 'in') return r - amp * THREAD_H * tooth(phase(a, z));
-  if (tag === 'out') return amp ? r - THREAD_H * tooth(phase(a, z)) : r - THREAD_H;
-  if (tag === 'knurl') return r - 0.5 * (0.5 + 0.5 * Math.cos(30 * a));
-  return r;
+  return out;
 }
 
 // Drop points that lie on a straight line between their neighbours.
@@ -85,7 +58,7 @@ export function lathe(profile, seg = SEG) {
   for (let k = 0; k < seg; k++) {
     const a = k / seg * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a);
     for (let j = 1; j < M - 1; j++) {
-      const r = warp(a, profile[j]);
+      const r = profile[j][0];
       positions.push(r * c, r * s, profile[j][1]);
     }
   }
@@ -109,14 +82,8 @@ function orient(mesh) {
   return mesh;
 }
 
-// The profile as cut at angle a, with threads and grip (for drawing).
-export const sectionAt = (profile, a) => profile.map(pt => [warp(a, pt), pt[1]]);
-
-// The profile with threads at their average depth (for volume).
-export const meanSection = profile => profile.map(([r, z, tag, amp = 1]) => [tag === 'in' ? r - amp * THREAD_H / 2 : tag === 'out' ? r - (amp ? THREAD_H / 2 : THREAD_H) : tag === 'knurl' ? r - 0.25 : r, z]);
-
 export const bodyMesh = glass => lathe(bodyProfile(glass));
-export const plugMesh = glass => lathe(plugProfile(glass));
+export const diskMesh = glass => lathe(diskProfile(glass));
 
 export function translate(mesh, dx, dy) {
   const p = Float64Array.from(mesh.positions);
@@ -136,15 +103,15 @@ export function merge(meshes) {
   return { positions, indices };
 }
 
-// Everything for one hourglass on one plate: the body and its plug.
+// Everything for one hourglass on one plate: the body and its disk.
 export function printSet(glass) {
-  const rb = glass.maxRadius() + WALL * Math.SQRT2, rp = glass.endRadius() + WALL;
-  return merge([bodyMesh(glass), translate(plugMesh(glass), rb + 6 + rp, 0)]);
+  const rb = Math.max(...glass.outer()), rd = diskRadius(glass);
+  return merge([bodyMesh(glass), translate(diskMesh(glass), rb + 6 + rd, 0)]);
 }
 
-// Filament for body and plug, grams.
+// Filament for body and disk, grams.
 export function filament(glass) {
-  return (sectionVolume(meanSection(bodyProfile(glass))) + sectionVolume(meanSection(plugProfile(glass)))) * PETG;
+  return (sectionVolume(bodyProfile(glass)) + sectionVolume(diskProfile(glass))) * PETG;
 }
 
 // Volume of revolution of a closed (r, z) polygon (Pappus, exact for polygons).

@@ -30,9 +30,10 @@ async function run(expression) {
 const shot = async name => { await delay(300); const { data } = await send('Page.captureScreenshot', { format: 'png' }); writeFileSync(join(artifacts, name), Buffer.from(data, 'base64')); };
 const key = async (key, code, vk) => { await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk }); await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk }); };
 const A = 'window.hourglass.app';
-// Page position of a point in mm (x across, y up from the washer).
+// Page position of a point in mm (x across, y up from the throat).
 const screen = (x, y) => run(`(() => { const a = ${A}, r = a.canvas.getBoundingClientRect(); return [r.left + a.cx + ${x} * a.sc, r.top + a.cy - ${y} * a.sc]; })()`);
 async function drag(path, steps = 20) {
+  await settle();
   const pts = [];
   for (const [x, y] of path) pts.push(await screen(x, y));
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pts[0][0], y: pts[0][1] });
@@ -45,6 +46,8 @@ async function drag(path, steps = 20) {
   const end = pts[pts.length - 1];
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: end[0], y: end[1], button: 'left', buttons: 0, clickCount: 1 });
 }
+// The view zooms to fit the glass after each edit: wait for it to stop.
+async function settle() { for (let i = 0; i < 100 && !(await run(`Math.abs(${A}.fit - ${A}.sc) < 1e-3 * ${A}.fit`)); i++) await delay(50); }
 // Headless frames come slowly and unevenly: wait for a state, not a fixed time.
 const until = async (test, ms = 10000) => { const end = Date.now() + ms; let st; do { st = await state(); if (test(st)) return st; await delay(100); } while (Date.now() < end); return st; };
 const state = () => run(`(() => { const a = ${A}, g = a.glass; return { height: g.height, maxR: g.maxRadius(), grams: a.grams, fill: a.fill(), phase: a.phase, t: a.t, r30: g.r(30) }; })()`);
@@ -68,16 +71,17 @@ try {
   for (let i = 0; i < 100 && !(await run('!!window.hourglass')); i++) await delay(100);
   assert.ok(await run('!!window.hourglass'), 'app starts from file://');
   // Saves from older versions (or broken ones) must not break the page.
-  await run(`localStorage.clear();
-    localStorage.setItem('hourglass.design.half', JSON.stringify({ height: 40, R: [4, 4, 5], grams: 20 }));
-    localStorage.setItem('hourglass.design2.minute', JSON.stringify({ height: 40, R: [2, 3, null], grams: null, D: 4 }));`);
-  for (const id of ['half', 'minute']) {
-    await run(`${A}.load('${id}')`);
+  for (const bad of [
+    ["design2.half", { height: 40, R: [4, 4, 5], grams: 20, D: 4 }],
+    ['design3', { height: 40, R: [2, 3, null], grams: null, D: 4 }],
+  ]) {
+    await run(`localStorage.clear(); localStorage.setItem('hourglass.' + ${JSON.stringify(bad[0])}, ${JSON.stringify(JSON.stringify(bad[1]))}); ${A}.load()`);
     const st = await state();
-    assert.ok([st.height, st.grams, st.fill, st.maxR].every(Number.isFinite), `old or broken save for ${id} is ignored`);
-    assert.ok(!/NaN/.test(await run('document.querySelector("aside").innerText')), `no NaN in the panel for ${id}`);
+    assert.ok([st.height, st.grams, st.fill, st.maxR].every(Number.isFinite), `old or broken save ${bad[0]} is ignored`);
+    assert.ok(!/NaN/.test(await run('document.querySelector("aside").innerText')), 'no NaN in the panel');
   }
-  await run(`localStorage.clear(); ${A}.load('minute')`);
+  await run(`localStorage.clear(); ${A}.load()`);
+  assert.equal(await run('document.getElementById("warn").hidden'), true, 'the default glass has nothing to warn about');
   await shot('01-start.png');
 
   // Blow the bulb out at s = 30 mm on the right wall of the top half.
@@ -121,8 +125,17 @@ try {
   await delay(100);
   assert.ok(Math.abs((await state()).grams - s2.grams) < 0.01, 'undo restores the salt');
 
-  await run(`${A}.load('egg')`);
-  await shot('06-egg.png');
+  // The neck is free: type a wide one.
+  await run(`(() => { const el = document.getElementById('holenum'); el.value = '12'; el.dispatchEvent(new Event('change')); })()`);
+  const wide = await run(`[${A}.D, ${A}.glass.R[0]]`);
+  console.log('neck', wide);
+  assert.deepEqual(wide, [12, 6], 'a 12 mm neck');
+  // A flat shoulder is allowed, and flagged in red.
+  await run(`${A}.reset(); ${A}.glass.pull(10, 40, 2); ${A}.edited()`);
+  assert.ok((await run(`${A}.sags.length`)) > 0, 'flat walls are flagged');
+  assert.match(await run('document.getElementById("warn").innerText'), /flatter than 45/);
+  await delay(800);
+  await shot('06-free-shape.png');
   assert.deepEqual(errors, [], 'no page errors');
   console.log('Browser check passed. Screenshots are in artifacts/.');
 } catch (error) {
