@@ -25,7 +25,7 @@ The glass can never be steeper than 45° from vertical. That is the print rule (
 
 The hourglass is **one print**: floor on the bed, lower bulb, the neck, upper bulb, and a threaded collar at the top. The narrowest point of the neck is the hole, and the walls funnel into it at 45° or steeper, so nothing is left on a ledge (an earlier version used a flat washer, which held salt back and jammed). The outside of the neck is at least 15 mm across so it is not a weak point. Each end of the inside is at least 16 mm across for pouring.
 
-The top is left open, so nothing needs support. A **flat screw-in plug** (knurled head, 2.5 mm pitch thread, 0.3 mm clearance) prints head-down on the same plate and closes it, with its face flush with the end of the bulb. Print in clear PETG or PLA with 1.6 mm walls.
+The top is left open, so nothing needs support. A **flat screw-in plug** (knurled head) prints head-down on the same plate and closes it. The thread copies the screws in `../python3d` that print and turn: triangular, 3 mm pitch, 1.2 mm deep, **0.5 mm radial clearance**. Both parts have a plain 1.5 mm lead-in, so plug and collar line up before the threads meet. Under the collar's thread, a 45° ring narrows to the ridge tips, so the thread starts at full depth without a ledge. A test screws the plug in, in the computer: it checks the clearance at every depth on the way in and that more than two turns engage. Print in clear PETG or PLA with 1.6 mm walls.
 
 Fill: pour the salt in through the opening and screw in the plug. To tune the time, take the plug out and add or remove salt. A printed hole is never exactly the size you asked for, and calibration takes care of that.
 

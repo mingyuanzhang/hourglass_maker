@@ -17,10 +17,13 @@ const THROAT = 0.5;        // straight land at the throat on each side, mm
 const WALL = 1.6;          // wall thickness, mm (4 lines of 0.4 mm)
 const NECK_OUT = 7.5;      // the outside of the neck is at least this radius, so it is not a weak point, mm
 const OPEN_MIN = 8;        // the ends are at least this radius, so salt pours in, mm
-const THREAD_LEN = 8;      // threaded collar above the top bulb, mm
-const THREAD_P = 2.5;      // thread pitch, mm
-const THREAD_H = 0.8;      // thread depth, mm (flanks 33° from vertical: printable)
-const THREAD_CLR = 0.3;    // radial clearance between plug and collar, mm
+// Thread sizes follow the screws in ../python3d that print and turn: a coarse
+// triangular thread, 1.2 mm deep, with 0.5 mm of radial clearance.
+const THREAD_LEN = 10;     // threaded collar above the top bulb, mm
+const THREAD_P = 3;        // thread pitch, mm (flanks 39° from vertical: printable)
+const THREAD_H = 1.2;      // thread depth, mm
+const THREAD_CLR = 0.5;    // radial clearance between plug and collar, mm
+const NOSE = 1.5;          // plain lead-in at the collar rim and the plug tip, so they line up before the threads meet, mm
 const HEAD = 2.4;          // plug head thickness, mm
 // Each end beyond its bulb: collar and plug head on top, and a solid copy of
 // them at the bottom (fake head and seam), so the outside looks symmetric.
@@ -223,12 +226,12 @@ function stateAt(glass, fill, D, grams) {
   return { zc, up };
 }
 
-return { DS, THROAT, WALL, NECK_OUT, OPEN_MIN, THREAD_LEN, THREAD_P, THREAD_H, THREAD_CLR, HEAD, END, MAX_SLOPE, SALT, flowRate, MIN_HOLE, jamRisk, Glass, upperArea, upperVolume, lowerArea, lowerVolume, fillForMass, massForFill, plan, stateAt };
+return { DS, THROAT, WALL, NECK_OUT, OPEN_MIN, THREAD_LEN, THREAD_P, THREAD_H, THREAD_CLR, NOSE, HEAD, END, MAX_SLOPE, SALT, flowRate, MIN_HOLE, jamRisk, Glass, upperArea, upperVolume, lowerArea, lowerVolume, fillForMass, massForFill, plan, stateAt };
 })();
 
 // src/print.js
 modules.print = (() => {
-const { WALL, END, DS, NECK_OUT, THREAD_LEN, THREAD_P, THREAD_H, THREAD_CLR, HEAD } = modules.model;
+const { WALL, END, DS, NECK_OUT, THREAD_LEN, THREAD_P, THREAD_H, THREAD_CLR, HEAD, NOSE } = modules.model;
 // Printed parts, in millimetres, Z up, each standing on Z = 0.
 // - Body (one print): floor on the bed, lower bulb, throat, upper bulb, and a
 //   collar with an inside thread at the top. No supports: every wall is
@@ -260,8 +263,13 @@ function bodyProfile(glass) {
   for (let i = n - 1; i >= 0; i--) { outer.push([outerAt(glass, i), zt - i * DS]); inner.push([glass.R[i], zt - i * DS]); }
   for (let i = 1; i < n; i++) { outer.push([outerAt(glass, i), zt + i * DS]); inner.push([glass.R[i], zt + i * DS]); }
   const collar = [];
-  // The thread fades in over two turns above the bulb, so its first ridge is not a ledge.
-  for (let z = zTop; z > zt + H + 1e-9; z -= TZ) collar.push([Ro, z, 'in', Math.min(1, (z - zt - H) / (2 * THREAD_P))]);
+  // From the bulb, a 45° ring narrows to the ridge tips, so the thread starts
+  // at full depth on top of it instead of hanging a ledge. The thread stops
+  // NOSE short of the rim: a plain bore for the plug to enter.
+  for (let z = zTop; z > zt + H + 1e-9; z -= TZ) {
+    const u = z - zt - H;
+    collar.push(u <= THREAD_H ? [Ro - u, z, 'in', 0] : [Ro, z, 'in', u > THREAD_LEN - NOSE ? 0 : 1]);
+  }
   // The bottom end copies the top from outside: a knurled fake head, a groove
   // where the plug's seam would be, a plain collar, then a 45° step out to the bulb.
   const g = 0.4, o0 = outer[0][0];
@@ -275,14 +283,15 @@ const PLUG_LEN = THREAD_LEN - 0.4;
 function plugProfile(glass) {
   const Ro = glass.endRadius(), Rh = Ro + WALL, Rs = Ro - THREAD_CLR, top = HEAD + PLUG_LEN;
   const pts = [[0, 0], [Rh, 0, 'knurl'], [Rh, HEAD, 'knurl'], [Rs, HEAD]];
-  for (let z = HEAD + TZ; z < top - 1e-9; z += TZ) pts.push([Rs, z, 'out']);
-  pts.push([Rs, top, 'out'], [0, top]);
+  // Thread from the head to NOSE short of the tip; the nose is plain, at the thread's root.
+  for (let z = HEAD + TZ; z < top - 1e-9; z += TZ) pts.push([Rs, z, 'out', z > top - NOSE ? 0 : 1]);
+  pts.push([Rs - THREAD_H, top], [0, top]);
   return pts;
 }
 
 function warp(a, [r, z, tag, amp = 1]) {
   if (tag === 'in') return r - amp * THREAD_H * tooth(phase(a, z));
-  if (tag === 'out') return r - THREAD_H * tooth(phase(a, z));
+  if (tag === 'out') return amp ? r - THREAD_H * tooth(phase(a, z)) : r - THREAD_H;
   if (tag === 'knurl') return r - 0.5 * (0.5 + 0.5 * Math.cos(30 * a));
   return r;
 }
@@ -336,7 +345,7 @@ function orient(mesh) {
 const sectionAt = (profile, a) => profile.map(pt => [warp(a, pt), pt[1]]);
 
 // The profile with threads at their average depth (for volume).
-const meanSection = profile => profile.map(([r, z, tag, amp = 1]) => [tag === 'in' || tag === 'out' ? r - amp * THREAD_H / 2 : tag === 'knurl' ? r - 0.25 : r, z]);
+const meanSection = profile => profile.map(([r, z, tag, amp = 1]) => [tag === 'in' ? r - amp * THREAD_H / 2 : tag === 'out' ? r - (amp ? THREAD_H / 2 : THREAD_H) : tag === 'knurl' ? r - 0.25 : r, z]);
 
 const bodyMesh = glass => lathe(bodyProfile(glass));
 const plugMesh = glass => lathe(plugProfile(glass));
@@ -453,17 +462,17 @@ modules.levels = (() => {
 // Timer challenges. Each fits a box (outside size, mm), runs for a target time,
 // and may fix the hole or cap the filament.
 const LEVELS = [
-  { id: 'half', name: 'Half a minute', target: 30, box: [70, 130], filament: 39,
+  { id: 'half', name: 'Half a minute', target: 30, box: [70, 130], filament: 42,
     hint: 'Pull the glass walls out or in, drag the salt line, then press Space to turn it over.' },
-  { id: 'minute', name: 'One minute', target: 60, box: [80, 150], filament: 61,
+  { id: 'minute', name: 'One minute', target: 60, box: [80, 150], filament: 65,
     hint: 'More salt needs more room, and the heap underneath must not reach the neck.' },
-  { id: 'pocket', name: 'Pocket twenty', target: 20, box: [50, 106], hole: 4.0, filament: 31,
+  { id: 'pocket', name: 'Pocket twenty', target: 20, box: [50, 106], hole: 4.0, filament: 35,
     hint: 'The hole is fixed. Fit 30 g of salt in a pocket-sized glass.' },
-  { id: 'brush', name: 'Toothbrush', target: 120, box: [90, 170], hole: 4.0, filament: 99,
+  { id: 'brush', name: 'Toothbrush', target: 120, box: [90, 170], hole: 4.0, filament: 106,
     hint: 'Two minutes through a 4 mm hole. The heap below can choke the neck.' },
-  { id: 'tea', name: 'Tea steep', target: 180, box: [100, 190], filament: 125,
+  { id: 'tea', name: 'Tea steep', target: 180, box: [100, 190], filament: 136,
     hint: 'Three minutes. The smallest hole needs the least salt; salt jams below 4 mm.' },
-  { id: 'egg', name: 'Soft-boiled egg', target: 300, box: [120, 220], filament: 178,
+  { id: 'egg', name: 'Soft-boiled egg', target: 300, box: [120, 220], filament: 194,
     hint: 'Five minutes in a kitchen-sized glass, on a filament budget.' },
 ];
 const FREE = { id: 'free', name: 'Free play', target: null, box: [150, 240], filament: Infinity,

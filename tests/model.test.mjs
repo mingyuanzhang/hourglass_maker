@@ -95,14 +95,48 @@ test('the body and plug are closed and print without support', () => {
   close(zmax + HEAD, g.totalHeight(), 1e-6, 'body height plus plug head');
 });
 
-test('the plug threads into the collar', async () => {
-  const { THREAD_H, THREAD_CLR } = await import('../src/model.js');
-  const g = new Glass(40, null, 2), Ro = g.endRadius();
-  const body = bodyProfile(g).filter(p => p[2] === 'in'), plug = plugProfile(g).filter(p => p[2] === 'out');
-  assert.ok(body.length > 30 && plug.length > 30);
-  // Collar: ridges reach Ro - H. Plug: crests at Ro - clearance, roots at Ro - clearance - H.
-  assert.ok(Ro - THREAD_CLR < Ro && Ro - THREAD_CLR - THREAD_H < Ro - THREAD_H, 'clearance at crest and root');
-  assert.ok(Ro - THREAD_H - THREAD_CLR > 5, 'the opening is still wide for pouring');
+// Screw the plug in, in the computer. Collar point j sits j·TZ below the rim;
+// plug point i sits (i + 1)·TZ above the head. With the head on the rim, plug
+// point j - 1 faces collar point j; backed out by `out` steps, plug point
+// j - 1 + out does. At each depth, find the best turn of the plug and check
+// the gap all round, everywhere they face each other.
+test('the plug screws into the collar: clearance all the way in, threads engage', async () => {
+  const { THREAD_H, THREAD_CLR, THREAD_P } = await import('../src/model.js');
+  const { sectionAt } = await import('../src/print.js');
+  const g = new Glass(40, null, 2);
+  const collar = bodyProfile(g).filter(p => p[2] === 'in');                   // from the rim down
+  const plug = plugProfile(g).filter(p => p[2] === 'out');                    // from the head up
+  const r = (pt, a) => sectionAt([pt], a)[0][0];
+  const A = 180, angles = Array.from({ length: A }, (_, i) => i / A * 2 * Math.PI);
+  const gapAt = out => {
+    let best = -Infinity;
+    for (let f = 0; f < 240; f++) {
+      const phi = f / 240 * 2 * Math.PI;
+      let gap = Infinity;
+      for (let j = 1; j < collar.length && gap > best; j++) {
+        const pz = plug[j - 1 + out];
+        if (pz) for (const a of angles) gap = Math.min(gap, r(collar[j], a) - r(pz, phi - a));
+      }
+      best = Math.max(best, gap);
+    }
+    return best;
+  };
+  close(gapAt(0), THREAD_CLR, 0.03, 'radial clearance when closed');
+  // On the way in, it always has room.
+  for (const t of [0.5, 1, 1.5, 2, 2.5]) {
+    const out = Math.round(t * THREAD_P / 0.125), gap = gapAt(out);
+    assert.ok(gap >= THREAD_CLR - 0.03, `room ${t} turns from closed: ${gap.toFixed(3)}`);
+  }
+  // Engagement when closed: plug crests reach past collar ridge tips by 0.5 mm or more.
+  let engaged = 0;
+  for (let j = 1; j < collar.length; j++) {
+    const pz = plug[j - 1];
+    if (!pz) continue;
+    const ridge = Math.min(...angles.map(a => r(collar[j], a))), crest = Math.max(...angles.map(a => r(pz, a)));
+    if (crest - ridge >= THREAD_H - THREAD_CLR - 0.2) engaged++;
+  }
+  assert.ok(engaged * 0.125 >= 2 * THREAD_P, `engaged length ${engaged * 0.125} mm`);
+  assert.ok(g.endRadius() - THREAD_H > 6, 'the opening is still wide for pouring');
 });
 
 // Every level must have a three-star answer: some printable glass in the box,

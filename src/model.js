@@ -11,10 +11,13 @@ export const THROAT = 0.5;        // straight land at the throat on each side, m
 export const WALL = 1.6;          // wall thickness, mm (4 lines of 0.4 mm)
 export const NECK_OUT = 7.5;      // the outside of the neck is at least this radius, so it is not a weak point, mm
 export const OPEN_MIN = 8;        // the ends are at least this radius, so salt pours in, mm
-export const THREAD_LEN = 8;      // threaded collar above the top bulb, mm
-export const THREAD_P = 2.5;      // thread pitch, mm
-export const THREAD_H = 0.8;      // thread depth, mm (flanks 33° from vertical: printable)
-export const THREAD_CLR = 0.3;    // radial clearance between plug and collar, mm
+// Thread sizes follow the screws in ../python3d that print and turn: a coarse
+// triangular thread, 1.2 mm deep, with 0.5 mm of radial clearance.
+export const THREAD_LEN = 10;     // threaded collar above the top bulb, mm
+export const THREAD_P = 3;        // thread pitch, mm (flanks 39° from vertical: printable)
+export const THREAD_H = 1.2;      // thread depth, mm
+export const THREAD_CLR = 0.5;    // radial clearance between plug and collar, mm
+export const NOSE = 1.5;          // plain lead-in at the collar rim and the plug tip, so they line up before the threads meet, mm
 export const HEAD = 2.4;          // plug head thickness, mm
 // Each end beyond its bulb: collar and plug head on top, and a solid copy of
 // them at the bottom (fake head and seam), so the outside looks symmetric.
