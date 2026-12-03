@@ -1,5 +1,5 @@
-import { Glass, DS, BORE_R, BORE_LEN, WALL, CAP, WASHER_T, SALT, flowRate, jamRisk, plan, stateAt, fillForMass, massForFill } from './model.js';
-import { halfProfile, printSet, toSTL, filament, washerSizes, SLEEVE_IN, SLEEVE_OUT, SLEEVE_LEN, WASHER_R } from './print.js';
+import { Glass, WALL, END, THROAT, THREAD_LEN, HEAD, SALT, MIN_HOLE, MAX_HOLE, flowRate, jamRisk, plan, stateAt, fillForMass, massForFill } from './model.js';
+import { bodyProfile, plugProfile, sectionAt, PLUG_LEN, printSet, toSTL, filament } from './print.js';
 import { LEVELS, FREE, stars } from './levels.js';
 
 const $ = id => document.getElementById(id);
@@ -51,31 +51,37 @@ class App {
     const lv = [...LEVELS, FREE].find(l => l.id === id) || LEVELS[0];
     this.level = lv;
     store.set('level', lv.id);
-    const saved = store.get('design.' + lv.id, null);
-    if (saved) {
-      this.glass = new Glass(saved.height, saved.R);
-      this.grams = saved.grams;
-      this.D = lv.washer || saved.D;
-    } else {
-      this.glass = new Glass(Math.min(40, this.maxHeight()));
+    // 'design2': the one-piece glass. Older saves (washer version) are ignored,
+    // and a save with any bad number is dropped rather than breaking the page.
+    const saved = store.get('design2.' + lv.id, null);
+    const ok = saved && [saved.height, saved.grams, saved.D].every(Number.isFinite) && saved.height > 0
+      && Array.isArray(saved.R) && saved.R.length > 2 && saved.R.every(Number.isFinite);
+    if (ok) {
+      this.D = lv.hole || Math.min(MAX_HOLE, Math.max(MIN_HOLE, saved.D));
+      this.glass = new Glass(saved.height, saved.R, this.D / 2);
       this.glass.enforce(-1, this.maxR());
-      this.D = lv.washer || 3.0;
+      this.grams = Math.min(saved.grams, massForFill(this.glass, this.glass.height));
+    } else {
+      this.D = lv.hole || MIN_HOLE;
+      this.glass = new Glass(Math.min(40, this.maxHeight()), null, this.D / 2);
+      this.glass.enforce(-1, this.maxR());
       this.grams = Math.round(massForFill(this.glass, this.glass.height * 0.55));
     }
     this.undo = [];
+    this.upside = false;
     this.reset();
     for (const b of document.querySelectorAll('.level')) b.classList.toggle('on', b.dataset.id === lv.id);
     $('goal').innerHTML = lv.target
-      ? `Runs for <b>${fmt(lv.target)}</b> · fits <b>${lv.box[0]} × ${lv.box[1]} mm</b> · filament ≤ <b>${lv.filament} g</b>${lv.washer ? ` · hole fixed at <b>${lv.washer} mm</b>` : ''}`
+      ? `Runs for <b>${fmt(lv.target)}</b> · fits <b>${lv.box[0]} × ${lv.box[1]} mm</b> · filament ≤ <b>${lv.filament} g</b>${lv.hole ? ` · hole fixed at <b>${lv.hole} mm</b>` : ''}`
       : `Any time · fits <b>${lv.box[0]} × ${lv.box[1]} mm</b>`;
     $('hint').textContent = lv.hint;
-    $('hole').disabled = !!lv.washer;
+    $('hole').disabled = !!lv.hole;
     $('hole').value = this.D;
     this.refresh();
   }
-  save() { store.set('design.' + this.level.id, { height: this.glass.height, R: [...this.glass.R], grams: this.grams, D: this.D }); }
+  save() { store.set('design2.' + this.level.id, { height: this.glass.height, R: [...this.glass.R], grams: this.grams, D: this.D }); }
   maxR() { return this.level.box[0] / 2 - WALL; }
-  maxHeight() { return (this.level.box[1] - WASHER_T) / 2 - CAP; }
+  maxHeight() { return this.level.box[1] / 2 - END; }
 
   // ---------- run ----------
   reset() { this.phase = 'edit'; this.t = 0; this.passed = 0; this.result = null; this.particles = []; this.flipT = 0; }
@@ -104,8 +110,8 @@ class App {
     const lines = [];
     if (r.choked) lines.push(`<b class="bad">Choked at ${fmt(r.time)}.</b> The heap below reached the neck with ${r.stuck.toFixed(1)} g still on top. Use less salt or give the bottom more room.`);
     else lines.push(`Ran for <b>${fmt(r.time)}</b>${lv.target ? ` (target ${fmt(lv.target)}, ${((r.time / lv.target - 1) * 100).toFixed(1).replace(/^(\d)/, '+$1')} %)` : ''}.`);
-    if (r.residue > 0.3) lines.push(`${r.residue.toFixed(1)} g stayed on ledges flatter than salt's ${Math.round(SALT.repose * 180 / Math.PI)}° slope.`);
-    if (r.jam) lines.push(`<span class="bad">A ${this.D} mm hole is under six grains wide: real salt may jam.</span>`);
+    if (r.residue > 0.3) lines.push(`${r.residue.toFixed(1)} g stayed behind on flat spots.`);
+    if (r.jam) lines.push(`<span class="bad">A ${this.D} mm hole is under ten grains wide: real salt may jam.</span>`);
     if (lv.target) lines.push(`<span class="stars big">${'★'.repeat(n)}${'☆'.repeat(3 - n)}</span> ${n === 3 ? 'Perfect.' : n === 2 ? `Over the ${lv.filament} g filament budget (${fil.toFixed(0)} g).` : n === 1 ? 'Within 10 %. Get within 2 % for two stars.' : 'Not within 10 % yet.'}`);
     $('result').innerHTML = lines.map(l => `<p>${l}</p>`).join('');
     $('result').hidden = false;
@@ -134,7 +140,7 @@ class App {
     $('turn').onclick = () => this.start();
     $('skip').onclick = () => this.skip();
     for (const s of [1, 4, 16]) $('speed' + s).onclick = () => this.setSpeed(s);
-    $('hole').oninput = e => { this.D = +e.target.value; this.edited(); };
+    $('hole').oninput = e => { this.D = +e.target.value; this.glass.setNeck(this.D / 2, this.maxR()); this.grams = Math.min(this.grams, massForFill(this.glass, this.glass.height)); this.edited(); };
     $('export').onclick = () => this.export();
     $('calibrate').onclick = () => this.calibrate();
     $('uncalibrate').onclick = () => { this.calibration = 1; store.set('calibration', 1); this.edited(); };
@@ -145,7 +151,7 @@ class App {
   popUndo() {
     const u = this.undo.pop();
     if (!u) return;
-    this.glass = new Glass(u.height, u.R);
+    this.glass = new Glass(u.height, u.R, this.D / 2);
     this.grams = u.grams;
     this.edited();
   }
@@ -160,7 +166,7 @@ class App {
     this.refresh();
   }
 
-  // Mouse in mm: x across, y up from the middle of the washer.
+  // Mouse in mm: x across, y up from the throat.
   mm(e) {
     const r = this.canvas.getBoundingClientRect();
     return [(e.clientX - r.left - this.cx) / this.sc, -(e.clientY - r.top - this.cy) / this.sc];
@@ -168,11 +174,11 @@ class App {
   // What is under the mouse: the cap (height), the salt line, or the wall.
   pick([x, y]) {
     if (this.phase === 'run' || this.phase === 'flip') return null;
-    const g = this.glass, half = y >= 0 ? 1 : -1, s = Math.abs(y) - WASHER_T / 2, ax = Math.abs(x), tol = 10 / this.sc;
-    if (Math.abs(s - (g.height + CAP / 2)) < tol && ax < g.maxRadius() + WALL + tol) return { kind: 'height' };
+    const g = this.glass, half = y >= 0 ? 1 : -1, s = Math.abs(y), ax = Math.abs(x), tol = 10 / this.sc;
+    if (s > g.height - tol / 2 && s < g.height + THREAD_LEN + HEAD + tol && ax < g.maxRadius() + WALL + tol) return { kind: 'height', off: s - g.height };
     const fill = this.fill();
     if (half > 0 && this.phase === 'edit' && Math.abs(s - fill) < 7 / this.sc && ax < g.r(fill)) return { kind: 'fill' };
-    if (s > BORE_LEN && s < g.height && Math.abs(ax - g.r(s)) < 14 / this.sc) return { kind: 'wall', s };
+    if (s > THROAT + 1 && s < g.height && Math.abs(ax - g.r(s)) < 14 / this.sc) return { kind: 'wall', s };
     return null;
   }
   down(e) {
@@ -188,11 +194,11 @@ class App {
     const p = this.mm(e);
     this.mouse = p;
     if (!this.drag) { this.hover = this.pick(p); this.canvas.style.cursor = this.hover ? (this.hover.kind === 'wall' ? 'ew-resize' : 'ns-resize') : 'default'; return; }
-    const [x, y] = p, s = Math.abs(y) - WASHER_T / 2, g = this.glass;
+    const [x, y] = p, s = Math.abs(y), g = this.glass;
     if (this.drag.kind === 'wall') g.pull(this.drag.s, Math.abs(x), this.sigma, this.maxR());
     else if (this.drag.kind === 'height') {
       const grams = this.grams;
-      g.setHeight(Math.min(this.maxHeight(), s - CAP / 2), this.maxR());
+      g.setHeight(Math.min(this.maxHeight(), s - this.drag.off), this.maxR());
       this.grams = Math.min(grams, massForFill(g, g.height));
     } else if (this.drag.kind === 'fill') this.grams = massForFill(g, Math.max(0, Math.min(g.height, s)));
     this.grams = Math.min(this.grams, massForFill(g, g.height));
@@ -210,26 +216,32 @@ class App {
     $('size').textContent = `${g.outerWidth().toFixed(0)} × ${g.totalHeight().toFixed(0)} mm`;
     $('fil').textContent = `${fil.toFixed(0)} g`;
     $('fil').classList.toggle('bad', isFinite(this.level.filament) && fil > this.level.filament);
-    $('cal').textContent = this.calibration === 1 ? 'not calibrated (book values for table salt)' : `your salt flows ×${this.calibration.toFixed(3)} the book rate`;
+    $('cal').textContent = this.calibration === 1 ? 'Not calibrated: book values for table salt.' : `Your salt and print flow ×${this.calibration.toFixed(3)} the book rate.`;
     $('uncalibrate').hidden = this.calibration === 1;
-    const sizes = washerSizes(this.D);
-    $('washers').innerHTML = sizes.map((d, i) => `<option value="${i}">#${i + 1} — ${d.toFixed(2)} mm (${i + 1} notch${i ? 'es' : ''})</option>`).join('');
-    $('predict').innerHTML = sizes.map((d, i) => {
-      const t = plan(g, this.fill(), d, this.calibration).time;
-      return `#${i + 1}: ${fmt(t)}`;
-    }).join(' · ');
+    $('predict').innerHTML = this.tuneAdvice();
+  }
+  // With the plug, the time is tuned by the salt: grams = target × rate.
+  tuneAdvice() {
+    const p = plan(this.glass, this.fill(), this.D, this.calibration), target = this.level.target;
+    let html = `With ${this.grams.toFixed(1)} g it runs <b>${fmt(p.time)}</b>.`;
+    if (target) {
+      const want = target * p.rate, room = massForFill(this.glass, this.glass.height), diff = want - this.grams;
+      const fits = !plan(this.glass, fillForMass(this.glass, want), this.D, this.calibration).choked && want <= room;
+      html += Math.abs(diff) < 0.05 ? ' Right on target.'
+        : ` For ${fmt(target)}, use <b>${want.toFixed(1)} g</b>: ${diff > 0 ? 'add' : 'take out'} ${Math.abs(diff).toFixed(1)} g through the plug.${fits ? '' : ' <span class="bad">That much will not fit: reshape the glass.</span>'}`;
+    }
+    return html;
   }
   calibrate() {
-    const k = +$('washers').value, measured = parseFloat($('measured').value);
+    const measured = parseFloat($('measured').value);
     if (!(measured > 0)) { $('measured').focus(); return; }
-    const d = washerSizes(this.D)[k];
-    const book = plan(this.glass, this.fill(), d, 1).time;
+    const book = plan(this.glass, this.fill(), this.D, 1).time;
     this.calibration = book / measured;
     store.set('calibration', this.calibration);
     this.edited();
   }
   export() {
-    const mesh = printSet(this.glass, this.D);
+    const mesh = printSet(this.glass);
     const blob = new Blob([toSTL(mesh)], { type: 'model/stl' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -255,7 +267,7 @@ class App {
       if (this.t >= this.plan.time) this.finish();
     } else if (this.phase === 'flip') {
       this.flipT += dt / 0.7;
-      if (this.flipT >= 1) { this.reset(); this.start(); }
+      if (this.flipT >= 1) { this.upside = !this.upside; this.reset(); this.start(); }
     }
     this.draw(dt);
     requestAnimationFrame(t => this.frame(t));
@@ -275,10 +287,11 @@ class App {
     // The box it has to fit in.
     ctx.save();
     ctx.setLineDash([6, 6]); ctx.strokeStyle = 'rgba(255,240,220,0.22)'; ctx.lineWidth = 1;
-    ctx.strokeRect(this.cx - bw / 2 * sc, this.cy - bh / 2 * sc, bw * sc, bh * sc);
+    const by = this.cy;
+    ctx.strokeRect(this.cx - bw / 2 * sc, by - bh / 2 * sc, bw * sc, bh * sc);
     ctx.restore();
     ctx.fillStyle = 'rgba(255,240,220,0.35)'; ctx.font = '12px system-ui'; ctx.textAlign = 'left';
-    ctx.fillText(`${bw} × ${bh} mm`, this.cx - bw / 2 * sc + 4, this.cy + bh / 2 * sc - 6);
+    ctx.fillText(`${bw} × ${bh} mm`, this.cx - bw / 2 * sc + 4, by + bh / 2 * sc - 6);
 
     ctx.save();
     ctx.translate(this.cx, this.cy);
@@ -291,8 +304,10 @@ class App {
     this.drawOverlay(ctx);
   }
 
+  flipSign() { return this.upside ? -1 : 1; }
+
   drawSalt(ctx, dt) {
-    const g = this.glass, D = this.D, half = WASHER_T / 2, fill = this.fill();
+    const g = this.glass, D = this.D, half = 0, fill = this.fill();
     let zc = g.height + 1e3, up = g.height;
     if (this.phase === 'run' || this.phase === 'done' || this.phase === 'flip') ({ zc, up } = stateAt(g, fill, D, this.passed));
     ctx.save();
@@ -328,16 +343,20 @@ class App {
   }
 
   drawGlass(ctx) {
-    const g = this.glass, half = WASHER_T / 2, top = g.height + CAP;
-    const prof = halfProfile(g).map(([r, z]) => [r, top - z]);   // (r, s) with s from the washer
-    for (const sy of [1, -1]) for (const sx of [1, -1]) {
+    const g = this.glass, half = 0, zt = END + g.height, f = this.flipSign();
+    const zTop = END + 2 * g.height + THREAD_LEN;
+    const body = bodyProfile(g), plug = plugProfile(g);
+    const shape = (prof, a, sx, toY, fill, stroke) => {
       ctx.beginPath();
-      prof.forEach(([r, s], i) => { const X = sx * r, Y = sy * (half + s); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+      sectionAt(prof, a).forEach(([r, z], i) => { const X = sx * r, Y = f * toY(z); i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
       ctx.closePath();
-      ctx.fillStyle = 'rgba(190,225,245,0.30)';
-      ctx.fill();
-      ctx.lineWidth = 0.35; ctx.strokeStyle = 'rgba(220,240,255,0.75)';
-      ctx.stroke();
+      ctx.fillStyle = fill; ctx.fill();
+      ctx.lineWidth = 0.35; ctx.strokeStyle = stroke; ctx.stroke();
+    };
+    for (const [sx, a] of [[1, 0], [-1, Math.PI]]) {
+      shape(body, a, sx, z => z - zt, 'rgba(190,225,245,0.30)', 'rgba(220,240,255,0.75)');
+      // The plug, screwed in: head out, face flush with the end of the bulb.
+      shape(plug, -a, sx, z => zTop + HEAD - z - zt, 'rgba(190,225,245,0.36)', 'rgba(220,240,255,0.75)');
     }
     // A soft sheen inside each bulb, off to the left like a window light.
     for (const sy of [1, -1]) {
@@ -357,15 +376,10 @@ class App {
       ctx.fillRect(-R, sy > 0 ? half : -half - g.height, 2 * R, g.height);
       ctx.restore();
     }
-    // Sleeve and washer.
-    ctx.fillStyle = 'rgba(120,170,200,0.55)';
-    for (const sx of [1, -1]) ctx.fillRect(sx > 0 ? SLEEVE_IN : -SLEEVE_OUT, -SLEEVE_LEN / 2, SLEEVE_OUT - SLEEVE_IN, SLEEVE_LEN);
-    ctx.fillStyle = '#c86a3a';
-    for (const sx of [1, -1]) ctx.fillRect(sx > 0 ? this.D / 2 : -WASHER_R, -half, WASHER_R - this.D / 2, WASHER_T);
   }
 
   drawOverlay(ctx) {
-    const g = this.glass, sc = this.sc, half = WASHER_T / 2;
+    const g = this.glass, sc = this.sc, half = 0;
     const X = x => this.cx + x * sc, Y = y => this.cy - y * sc;
     if (this.phase === 'edit') {
       // Salt line.
@@ -378,7 +392,7 @@ class App {
       ctx.fillText(`${this.grams.toFixed(1)} g salt`, X(R) + 8, Y(half + fill) + 4);
       // Cap grips.
       for (const sy of [1, -1]) {
-        const y = sy * (half + g.height + CAP / 2), on = this.hover?.kind === 'height' || this.drag?.kind === 'height';
+        const y = sy * (g.height + END + 2), on = this.hover?.kind === 'height' || this.drag?.kind === 'height';
         ctx.fillStyle = on ? '#9fd6ff' : 'rgba(159,214,255,0.35)';
         ctx.fillRect(X(-6), Y(y) - 2, 12 * sc, 4);
       }

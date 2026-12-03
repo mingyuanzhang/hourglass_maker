@@ -1,36 +1,66 @@
-import { BORE_R, BORE_LEN, WALL, CAP, WASHER_T, DS } from './model.js';
+import { WALL, END, DS, NECK_OUT, THREAD_LEN, THREAD_P, THREAD_H, THREAD_CLR, HEAD } from './model.js';
 
 // Printed parts, in millimetres, Z up, each standing on Z = 0.
-// - Half (print two): cap on the bed, neck tube (spigot) on top.
-// - Sleeve: a tube both spigots push into.
-// - Washers: discs with the orifice; notches on the rim number them 1–4.
-export const SPIGOT_R = BORE_R + WALL;           // outside of the neck tube
-export const FIT = 0.12;                          // sleeve clearance on the radius
-export const SLEEVE_IN = SPIGOT_R + FIT;
-export const SLEEVE_OUT = SLEEVE_IN + 1.6;
-export const SLEEVE_LEN = 2 * (BORE_LEN - 1.5) + WASHER_T;
-export const WASHER_R = SLEEVE_IN - 0.1;
-export const WASHER_STEP = 0.15;                  // printed holes come out small: a set of four sizes
+// - Body (one print): floor on the bed, lower bulb, throat, upper bulb, and a
+//   collar with an inside thread at the top. No supports: every wall is
+//   within 45° of vertical, and the top is open.
+// - Plug: a flat knurled head on the bed with a threaded shank that screws
+//   into the collar. Its face sits flush with the end of the upper bulb.
 export const PETG = 0.00127;                      // g/mm³
-const SEG = 128;
+const SEG = 128, TZ = 0.125;                      // angular segments; z step along threads
 
-// Closed cross-section of a half, as (r, z) points from the axis at the bottom
-// round the outside, over the spigot rim, down the inside, to the axis inside.
-export function halfProfile(glass) {
-  const H = glass.height, n = glass.n, top = H + CAP;
+// 0 → 1 → 0 over one pitch: the thread's tooth.
+const tooth = x => 1 - Math.abs(2 * (x - Math.floor(x)) - 1);
+// Same helix for collar and plug (a flipped plug keeps its handedness).
+const phase = (a, z) => z / THREAD_P - a / (2 * Math.PI);
+
+// Outside radius of the wall over inside radius R with slope k.
+function outerAt(glass, i) {
+  const s = i * DS, k = s <= 0.5 ? 0 : glass.slope(i);
+  return Math.max(glass.R[i] + WALL * Math.hypot(1, k), NECK_OUT);
+}
+
+// Closed cross-section of the body as (r, z, tag) points: from the axis on the
+// bed, up the outside, over the collar rim, down the inside to the floor.
+// Points tagged 'in' get the inside thread when revolved.
+export function bodyProfile(glass) {
+  const H = glass.height, n = glass.n, Ro = glass.endRadius();
+  const zt = END + H;                              // throat height
+  const zTop = END + 2 * H + THREAD_LEN, Rh = Ro + WALL;
   const outer = [], inner = [];
-  for (let i = n - 1; i >= 0; i--) {
-    const s = i * DS, R = glass.R[i];
-    const k = s <= BORE_LEN ? 0 : glass.slope(i);
-    outer.push([R + WALL * Math.hypot(1, k), top - s]);
-    inner.push([R, top - s]);
-  }
-  const pts = [[0, 0], [outer[0][0], 0], ...outer, ...inner.reverse(), [0, CAP]];
-  return thin(pts);
+  for (let i = n - 1; i >= 0; i--) { outer.push([outerAt(glass, i), zt - i * DS]); inner.push([glass.R[i], zt - i * DS]); }
+  for (let i = 1; i < n; i++) { outer.push([outerAt(glass, i), zt + i * DS]); inner.push([glass.R[i], zt + i * DS]); }
+  const collar = [];
+  // The thread fades in over two turns above the bulb, so its first ridge is not a ledge.
+  for (let z = zTop; z > zt + H + 1e-9; z -= TZ) collar.push([Ro, z, 'in', Math.min(1, (z - zt - H) / (2 * THREAD_P))]);
+  // The bottom end copies the top from outside: a knurled fake head, a groove
+  // where the plug's seam would be, a plain collar, then a 45° step out to the bulb.
+  const g = 0.4, o0 = outer[0][0];
+  const fake = [[Rh, 0, 'knurl'], [Rh, HEAD - g, 'knurl'], [Rh - g, HEAD], [Rh, HEAD + g], [Rh, END - (o0 - Rh)]];
+  const pts = [[0, 0], ...fake, ...thin(outer), [Rh, zt + H], [Rh, zTop], ...collar, ...thin(inner.reverse()), [0, END]];
+  return pts;
+}
+
+export const PLUG_LEN = THREAD_LEN - 0.4;
+// The plug, head down: (r, z, tag); 'out' gets the outside thread, 'knurl' the grip.
+export function plugProfile(glass) {
+  const Ro = glass.endRadius(), Rh = Ro + WALL, Rs = Ro - THREAD_CLR, top = HEAD + PLUG_LEN;
+  const pts = [[0, 0], [Rh, 0, 'knurl'], [Rh, HEAD, 'knurl'], [Rs, HEAD]];
+  for (let z = HEAD + TZ; z < top - 1e-9; z += TZ) pts.push([Rs, z, 'out']);
+  pts.push([Rs, top, 'out'], [0, top]);
+  return pts;
+}
+
+function warp(a, [r, z, tag, amp = 1]) {
+  if (tag === 'in') return r - amp * THREAD_H * tooth(phase(a, z));
+  if (tag === 'out') return r - THREAD_H * tooth(phase(a, z));
+  if (tag === 'knurl') return r - 0.5 * (0.5 + 0.5 * Math.cos(30 * a));
+  return r;
 }
 
 // Drop points that lie on a straight line between their neighbours.
 function thin(pts) {
+  if (pts.length < 3) return pts;
   const out = [pts[0]];
   for (let i = 1; i < pts.length - 1; i++) {
     const a = out[out.length - 1], b = pts[i], c = pts[i + 1];
@@ -43,14 +73,14 @@ function thin(pts) {
 
 // Revolve a profile whose first and last points sit on the axis. Those two
 // become single shared vertices, so the surface is closed.
-export function lathe(profile, seg = SEG, radiusAt = null) {
+export function lathe(profile, seg = SEG) {
   const M = profile.length, ring = M - 2;
   const positions = [0, 0, profile[0][1], 0, 0, profile[M - 1][1]];
   for (let k = 0; k < seg; k++) {
     const a = k / seg * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a);
     for (let j = 1; j < M - 1; j++) {
-      const f = radiusAt ? radiusAt(a, j) : 1;
-      positions.push(profile[j][0] * f * c, profile[j][0] * f * s, profile[j][1]);
+      const r = warp(a, profile[j]);
+      positions.push(r * c, r * s, profile[j][1]);
     }
   }
   const at = (k, j) => j === 0 ? 0 : j === M - 1 ? 1 : 2 + (k % seg) * ring + j - 1;
@@ -73,42 +103,14 @@ function orient(mesh) {
   return mesh;
 }
 
-// A ring (tube or washer) as a closed rectangle section that does not touch
-// the axis: revolve it as a torus-like band.
-export function ring(rIn, rOut, height, seg = SEG, outerAt = null) {
-  const sec = [[rIn, 0], [rOut, 0], [rOut, height], [rIn, height]];
-  const positions = [], indices = [];
-  for (let k = 0; k < seg; k++) {
-    const a = k / seg * 2 * Math.PI, c = Math.cos(a), s = Math.sin(a);
-    for (const [r0, z] of sec) {
-      const r = r0 === rOut && outerAt ? outerAt(a) : r0;
-      positions.push(r * c, r * s, z);
-    }
-  }
-  const at = (k, j) => (k % seg) * 4 + (j % 4);
-  for (let k = 0; k < seg; k++) {
-    for (let j = 0; j < 4; j++) indices.push(at(k, j), at(k + 1, j), at(k + 1, j + 1), at(k, j), at(k + 1, j + 1), at(k, j + 1));
-  }
-  return orient({ positions: Float64Array.from(positions), indices: Uint32Array.from(indices) });
-}
+// The profile as cut at angle a, with threads and grip (for drawing).
+export const sectionAt = (profile, a) => profile.map(pt => [warp(a, pt), pt[1]]);
 
-export function halfMesh(glass) { return lathe(halfProfile(glass)); }
-export const sleeveMesh = () => ring(SLEEVE_IN, SLEEVE_OUT, SLEEVE_LEN);
+// The profile with threads at their average depth (for volume).
+export const meanSection = profile => profile.map(([r, z, tag, amp = 1]) => [tag === 'in' || tag === 'out' ? r - amp * THREAD_H / 2 : tag === 'knurl' ? r - 0.25 : r, z]);
 
-// Washer number `count` (1–4) has that many notches in its rim.
-export function washerMesh(D, count) {
-  const notch = 0.6, width = 0.12;   // notch depth (mm) and half-width (radians)
-  const outerAt = a => {
-    for (let i = 0; i < count; i++) {
-      const c = i / count * 2 * Math.PI;
-      const d = Math.abs(((a - c + 3 * Math.PI) % (2 * Math.PI)) - Math.PI);
-      if (d < width) return WASHER_R - notch;
-    }
-    return WASHER_R;
-  };
-  return ring(D / 2, WASHER_R, WASHER_T, 192, outerAt);
-}
-export const washerSizes = D => [0, 1, 2, 3].map(i => +(D + i * WASHER_STEP).toFixed(2));
+export const bodyMesh = glass => lathe(bodyProfile(glass));
+export const plugMesh = glass => lathe(plugProfile(glass));
 
 export function translate(mesh, dx, dy) {
   const p = Float64Array.from(mesh.positions);
@@ -128,25 +130,15 @@ export function merge(meshes) {
   return { positions, indices };
 }
 
-// Everything for one hourglass on one plate: two halves, a sleeve and four washers.
-export function printSet(glass, D) {
-  const rh = glass.maxRadius() + WALL, gap = 6;
-  const parts = [
-    translate(halfMesh(glass), 0, 0),
-    translate(halfMesh(glass), 2 * rh + gap, 0),
-  ];
-  const y = -(rh + gap + SLEEVE_OUT);
-  parts.push(translate(sleeveMesh(), -rh + SLEEVE_OUT, y));
-  washerSizes(D).forEach((d, i) => parts.push(translate(washerMesh(d, i + 1), -rh + 2 * SLEEVE_OUT + gap + WASHER_R + i * (2 * WASHER_R + 3), y)));
-  return merge(parts);
+// Everything for one hourglass on one plate: the body and its plug.
+export function printSet(glass) {
+  const rb = glass.maxRadius() + WALL * Math.SQRT2, rp = glass.endRadius() + WALL;
+  return merge([bodyMesh(glass), translate(plugMesh(glass), rb + 6 + rp, 0)]);
 }
 
-// Filament for the set, grams (two halves, sleeve, one washer).
+// Filament for body and plug, grams.
 export function filament(glass) {
-  const half = sectionVolume(halfProfile(glass));
-  const sleeve = Math.PI * (SLEEVE_OUT ** 2 - SLEEVE_IN ** 2) * SLEEVE_LEN;
-  const washer = Math.PI * (WASHER_R ** 2 - 1.5 ** 2) * WASHER_T;
-  return (2 * half + sleeve + 4 * washer) * PETG;
+  return (sectionVolume(meanSection(bodyProfile(glass))) + sectionVolume(meanSection(plugProfile(glass)))) * PETG;
 }
 
 // Volume of revolution of a closed (r, z) polygon (Pappus, exact for polygons).

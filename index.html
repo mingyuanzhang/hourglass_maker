@@ -16,8 +16,8 @@
     <p id="hint" class="hint"></p>
 
     <section>
-      <label>Hole in the washer <span id="holeval"></span></label>
-      <input id="hole" type="range" min="2.2" max="4.2" step="0.1" value="3">
+      <label>Hole at the neck <span id="holeval"></span></label>
+      <input id="hole" type="range" min="4" max="6" step="0.1" value="4">
       <div class="row"><span>Salt flow</span><span id="rate"></span></div>
       <div class="row"><span>Salt</span><span id="salt"></span></div>
       <div class="row"><span>Size</span><span id="size"></span></div>
@@ -33,22 +33,21 @@
     <section id="result" hidden></section>
 
     <section>
-      <button id="export">Download print set (STL) <kbd>E</kbd></button>
+      <button id="export">Download print (STL) <kbd>E</kbd></button>
       <details>
         <summary>Printing and filling</summary>
         <ol>
-          <li>Print in clear PETG or clear PLA, 0.2 mm layers, 4 walls, no supports. The plate has two identical halves, a sleeve and four washers. Washer #1 has the hole you chose, and #2–#4 are 0.15 mm wider each, because printed holes come out small. Count the notches to tell them apart.</li>
-          <li>Dry fine table salt in a warm oven for 10 minutes. Weigh out the grams shown and pour it into one half through the neck.</li>
-          <li>Drop washer #1 into the sleeve, then push the sleeve onto the filled half. Push the empty half into the other end. A drop of glue or a wrap of tape seals it.</li>
-          <li>Turn it over and time it. Enter the time below. The game then knows your salt and tells you which washer to swap in.</li>
+          <li>Print in clear PETG or clear PLA, 0.2 mm layers, 4 walls, no supports. The plate has the hourglass (one piece, floor down, open at the top) and its plug (head down).</li>
+          <li>Dry fine table salt in a warm oven for 10 minutes. Weigh out the grams shown and pour it in through the top opening with a paper funnel.</li>
+          <li>Screw in the plug. A wrap of tape over the seam keeps damp air out.</li>
+          <li>Turn it over and time it. Enter the time below, and the game tells you how much salt to add or take out to hit the target.</li>
         </ol>
       </details>
       <details>
         <summary>Calibrate with your printed hourglass</summary>
         <p class="hint" id="cal"></p>
-        <div class="row"><select id="washers"></select></div>
         <div class="row"><input id="measured" type="number" min="1" step="0.1" placeholder="seconds you measured"><button id="calibrate">Set</button></div>
-        <p class="hint">Predicted with each washer: <span id="predict"></span></p>
+        <p class="hint" id="predict"></p>
         <button id="uncalibrate" hidden>Back to book values</button>
       </details>
     </section>

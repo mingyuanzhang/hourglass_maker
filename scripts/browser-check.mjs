@@ -45,6 +45,8 @@ async function drag(path, steps = 20) {
   const end = pts[pts.length - 1];
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: end[0], y: end[1], button: 'left', buttons: 0, clickCount: 1 });
 }
+// Headless frames come slowly and unevenly: wait for a state, not a fixed time.
+const until = async (test, ms = 10000) => { const end = Date.now() + ms; let st; do { st = await state(); if (test(st)) return st; await delay(100); } while (Date.now() < end); return st; };
 const state = () => run(`(() => { const a = ${A}, g = a.glass; return { height: g.height, maxR: g.maxRadius(), grams: a.grams, fill: a.fill(), phase: a.phase, t: a.t, r30: g.r(30) }; })()`);
 
 try {
@@ -65,6 +67,16 @@ try {
   await send('Page.navigate', { url: pathToFileURL(join(root, 'index.html')).href });
   for (let i = 0; i < 100 && !(await run('!!window.hourglass')); i++) await delay(100);
   assert.ok(await run('!!window.hourglass'), 'app starts from file://');
+  // Saves from older versions (or broken ones) must not break the page.
+  await run(`localStorage.clear();
+    localStorage.setItem('hourglass.design.half', JSON.stringify({ height: 40, R: [4, 4, 5], grams: 20 }));
+    localStorage.setItem('hourglass.design2.minute', JSON.stringify({ height: 40, R: [2, 3, null], grams: null, D: 4 }));`);
+  for (const id of ['half', 'minute']) {
+    await run(`${A}.load('${id}')`);
+    const st = await state();
+    assert.ok([st.height, st.grams, st.fill, st.maxR].every(Number.isFinite), `old or broken save for ${id} is ignored`);
+    assert.ok(!/NaN/.test(await run('document.querySelector("aside").innerText')), `no NaN in the panel for ${id}`);
+  }
   await run(`localStorage.clear(); ${A}.load('minute')`);
   await shot('01-start.png');
 
@@ -89,8 +101,7 @@ try {
   await shot('02-shaped.png');
 
   await key(' ', 'Space', 32);
-  await delay(2500);
-  const s4 = await state();
+  const s4 = await until(st => st.t > 1);
   assert.equal(s4.phase, 'run');
   assert.ok(s4.t > 1, 'clock runs');
   await shot('03-running.png');
@@ -103,8 +114,7 @@ try {
   await shot('04-done.png');
 
   await key(' ', 'Space', 32);
-  await delay(1500);
-  assert.equal((await state()).phase, 'run', 'turning over runs again');
+  assert.equal((await until(st => st.phase === 'run')).phase, 'run', 'turning over runs again');
   await shot('05-turned.png');
 
   await key('z', 'KeyZ', 90);

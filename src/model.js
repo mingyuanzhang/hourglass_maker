@@ -1,14 +1,24 @@
-// The hourglass is two identical printed halves joined at the neck by a sleeve,
-// with a thin washer between them whose hole is the orifice. A half is a solid
-// of revolution: its inside radius R(s) is stored every DS mm, where s is the
-// distance from the washer (s = 0) to the inside of the cap (s = height).
+// The hourglass is one print: two bulbs that share a neck. The narrowest point
+// of the neck (the throat) is the hole the salt runs through, and the walls
+// funnel into it at 45° or steeper, so no salt is left on a ledge. One end is
+// a flat floor (on the print bed); the other is a threaded opening for pouring
+// the salt in, closed by a flat screw-in plug. Inside, both bulbs have the same
+// shape: the inside radius R(s) is stored every DS mm, where s is the distance
+// from the throat (s = 0) to the end of a bulb (s = height).
 
 export const DS = 0.5;            // profile spacing, mm
-export const BORE_R = 4;          // inside radius of the neck tube, mm
-export const BORE_LEN = 9;        // straight neck tube (the spigot), mm
+export const THROAT = 0.5;        // straight land at the throat on each side, mm
 export const WALL = 1.6;          // wall thickness, mm (4 lines of 0.4 mm)
-export const CAP = 1.6;           // cap (end) thickness, mm
-export const WASHER_T = 1.2;      // washer thickness, mm
+export const NECK_OUT = 7.5;      // the outside of the neck is at least this radius, so it is not a weak point, mm
+export const OPEN_MIN = 8;        // the ends are at least this radius, so salt pours in, mm
+export const THREAD_LEN = 8;      // threaded collar above the top bulb, mm
+export const THREAD_P = 2.5;      // thread pitch, mm
+export const THREAD_H = 0.8;      // thread depth, mm (flanks 33° from vertical: printable)
+export const THREAD_CLR = 0.3;    // radial clearance between plug and collar, mm
+export const HEAD = 2.4;          // plug head thickness, mm
+// Each end beyond its bulb: collar and plug head on top, and a solid copy of
+// them at the bottom (fake head and seam), so the outside looks symmetric.
+export const END = THREAD_LEN + HEAD;
 export const MAX_SLOPE = 1;       // |dR/ds| ≤ 1: walls within 45° of vertical, printable without support
 
 // Table salt. Grain size and bulk density are typical for fine table salt;
@@ -30,25 +40,29 @@ export function flowRate(D, calibration = 1, salt = SALT) {
   return calibration * salt.beverlooC * salt.density * Math.sqrt(G) * e ** 2.5;   // g/s
 }
 
-// Below about five grains across, a hole jams now and then.
-export const jamRisk = (D, salt = SALT) => D < 6 * salt.grain;
+// Beverloo's law holds only once the hole is wide enough that grains cannot
+// bridge it. Real table salt (cubic, a little sticky in damp air) jammed in a
+// printed 3 mm hole, so holes start at 4 mm and under ten grains is flagged.
+export const MIN_HOLE = 4.0, MAX_HOLE = 6.0;
+export const jamRisk = (D, salt = SALT) => D < 10 * salt.grain;
 
 export class Glass {
-  constructor(height = 42, R = null) {
+  constructor(height = 42, R = null, neck = MIN_HOLE / 2) {
     this.height = height;
+    this.neck = neck;                 // throat radius = half the hole
     if (R) this.R = Float64Array.from(R);
     else {
       const n = Math.round(height / DS) + 1;
       this.R = new Float64Array(n);
       for (let i = 0; i < n; i++) {
-        const s = i * DS;
-        const u = (s - BORE_LEN) / (height - BORE_LEN);
-        this.R[i] = s <= BORE_LEN ? BORE_R : BORE_R + 14 * Math.sin(Math.PI * Math.min(1, u * 0.8 + 0.1)) + Math.min(s - BORE_LEN, 4);
+        const u = i * DS / height;
+        this.R[i] = neck + 16 * Math.sin(Math.PI * Math.min(1, u * 0.85 + 0.05)) + 4;
       }
-      this.enforce(-1, Infinity);
     }
+    this.enforce(-1, Infinity);
   }
-  clone() { return new Glass(this.height, this.R); }
+  clone() { return new Glass(this.height, this.R, this.neck); }
+  get D() { return 2 * this.neck; }
   get n() { return this.R.length; }
   r(s) {                                // inside radius at s, linear between samples
     if (s <= 0) return this.R[0];
@@ -61,21 +75,27 @@ export class Glass {
     return (b - a) / (DS * (Math.min(this.n - 1, i + 1) - Math.max(0, i - 1)));
   }
 
-  // Keep the neck a straight tube, every radius inside [BORE_R, maxR], and
-  // every wall within 45° of vertical. The anchor (the sample being pulled)
-  // wins: the rest of the wall gives way around it, like hot glass.
+  // Keep the throat at the hole's radius, every radius inside [throat, maxR],
+  // every wall within 45° of vertical (which is also steeper than salt's
+  // repose, so the funnel drains), and the end wide enough to pour salt in.
+  // The anchor (the sample being pulled) wins: the rest of the wall gives way
+  // around it, like hot glass.
   enforce(anchor, maxR) {
-    const R = this.R, n = this.n, bore = Math.round(BORE_LEN / DS), step = MAX_SLOPE * DS;
-    for (let i = 0; i < n; i++) R[i] = i <= bore ? BORE_R : Math.min(maxR, Math.max(BORE_R, R[i]));
-    if (anchor > bore) R[anchor] = Math.min(R[anchor], BORE_R + (anchor - bore) * step);
+    const R = this.R, n = this.n, th = Math.round(THROAT / DS), step = MAX_SLOPE * DS, r0 = this.neck;
+    for (let i = 0; i < n; i++) R[i] = i <= th ? r0 : Math.min(maxR, Math.max(r0, R[i]));
+    if (anchor > th) R[anchor] = Math.min(R[anchor], r0 + (anchor - th) * step);
     for (let pass = 0; pass < 3; pass++) {
-      if (anchor > bore) {
+      if (anchor > th) {
         for (let i = anchor + 1; i < n; i++) R[i] = Math.min(R[i - 1] + step, Math.max(R[i - 1] - step, R[i]));
-        for (let i = anchor - 1; i > bore; i--) R[i] = Math.min(R[i + 1] + step, Math.max(R[i + 1] - step, R[i]));
+        for (let i = anchor - 1; i > th; i--) R[i] = Math.min(R[i + 1] + step, Math.max(R[i + 1] - step, R[i]));
       }
-      for (let i = bore + 1; i < n; i++) R[i] = Math.min(R[i - 1] + step, Math.max(R[i - 1] - step, R[i]));
+      for (let i = th + 1; i < n; i++) R[i] = Math.min(R[i - 1] + step, Math.max(R[i - 1] - step, R[i]));
     }
+    // The opening: raise the end to OPEN_MIN with a 45° cone (keeps the slope rule).
+    const open = Math.min(OPEN_MIN, maxR);
+    for (let i = n - 1; i > th; i--) R[i] = Math.max(R[i], Math.min(open - (n - 1 - i) * step, r0 + (i - th) * step));
   }
+  setNeck(r, maxR) { this.neck = r; this.enforce(-1, maxR); }
 
   // Pull the wall at s towards radius target, with a soft falloff of width sigma.
   pull(s, target, sigma, maxR) {
@@ -88,14 +108,11 @@ export class Glass {
     this.enforce(i0, maxR);
   }
 
-  // Stretch or squash the bulb (not the neck tube) to a new height.
+  // Stretch or squash the bulb to a new height.
   setHeight(h, maxR) {
-    h = Math.max(BORE_LEN + 8, h);
+    h = Math.max(16, h);
     const old = this, n = Math.round(h / DS) + 1, R = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const s = i * DS;
-      R[i] = s <= BORE_LEN ? BORE_R : old.r(BORE_LEN + (s - BORE_LEN) * (old.height - BORE_LEN) / (h - BORE_LEN));
-    }
+    for (let i = 0; i < n; i++) R[i] = old.r(i * DS * old.height / h);
     this.height = (n - 1) * DS;
     this.R = R;
     this.enforce(-1, maxR);
@@ -103,7 +120,9 @@ export class Glass {
 
   maxRadius() { return Math.max(...this.R); }
   outerWidth() { return 2 * (this.maxRadius() + WALL); }
-  totalHeight() { return 2 * (this.height + CAP) + WASHER_T; }
+  endRadius() { return this.R[this.n - 1]; }
+  // Two bulbs and two ends (the real plug end and its copy).
+  totalHeight() { return 2 * (this.height + END); }
 
   // Inside volume of one half up to s = top, mm³.
   volume(top = this.height) {
@@ -135,7 +154,7 @@ export function upperVolume(glass, fill, zc, D) {
   return integrate(glass, 0, Math.min(fill, glass.height), (s, R) => upperArea(s, R, fill, zc, D));
 }
 
-// Salt in the lower half: a heap whose peak is at depth up below the washer.
+// Salt in the lower half: a heap whose peak is at depth up below the throat.
 export function lowerArea(u, R, up) {
   if (u <= up) return 0;
   const rr = Math.min(R, (u - up) / Math.tan(SALT.repose));
