@@ -125,6 +125,14 @@ try {
   await delay(100);
   assert.ok(Math.abs((await state()).grams - s2.grams) < 0.01, 'undo restores the salt');
 
+  // Export gives two separate files: body and cap.
+  await run(`${A}.downloads = []; ${A}.download = (mesh, name) => ${A}.downloads.push([name, mesh.indices.length / 3])`);
+  await key('e', 'KeyE', 69);
+  await run(`document.getElementById('exportCap').click()`);
+  const files = await run(`${A}.downloads`);
+  console.log('downloads', files);
+  assert.deepEqual(files.map(f => f[0].replace(/^.*-/, '')), ['body.stl', 'cap.stl', 'cap.stl'], 'E gives body + cap; the cap button gives the cap');
+  assert.ok(files.every(f => f[1] > 0));
   // The neck is free: type a wide one.
   await run(`(() => { const el = document.getElementById('holenum'); el.value = '12'; el.dispatchEvent(new Event('change')); })()`);
   const wide = await run(`[${A}.D, ${A}.glass.R[0]]`);

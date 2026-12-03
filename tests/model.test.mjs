@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Glass, DS, THROAT, WALL, CAP, flowRate, plan, stateAt, fillForMass, massForFill, upperVolume, lowerVolume } from '../src/model.js';
-import { bodyMesh, diskMesh, printSet, checkClosed, overhangs, overhangEdges, meshVolume, sectionVolume, bodyProfile, diskProfile, diskRadius } from '../src/print.js';
+import { bodyMesh, diskMesh, checkClosed, overhangs, overhangEdges, meshVolume, sectionVolume, bodyProfile, diskProfile, diskRadius } from '../src/print.js';
 
 const close = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg ?? ''} ${a} vs ${b}`);
 
@@ -108,11 +108,13 @@ test('the body and disk are closed, stack up, and the disk covers the hole', () 
   assert.ok(body.some(([r, z]) => z === zTop && Math.abs(r - g.endRadius()) < 1e-9), 'open at the top');
   assert.ok(diskRadius(g) >= g.endRadius() + WALL - 1e-9, 'the disk covers the hole and the rim');
   close(diskRadius(g), Math.max(...body.filter(p => p[1] === zTop).map(p => p[0])), 1e-9, 'disk is flush with the rim');
-  const set = printSet(g);
-  assert.ok(checkClosed(set).closed);
-  let zmin = Infinity;
-  for (let i = 2; i < set.positions.length; i += 3) zmin = Math.min(zmin, set.positions[i]);
-  close(zmin, 0, 1e-9, 'everything stands on the bed');
+  // Two separate files, each standing on the bed at the origin.
+  for (const mesh of [bodyMesh(g), diskMesh(g)]) {
+    let zmin = Infinity, cx = 0;
+    for (let i = 0; i < mesh.positions.length; i += 3) { zmin = Math.min(zmin, mesh.positions[i + 2]); cx += mesh.positions[i]; }
+    close(zmin, 0, 1e-9, 'stands on the bed');
+    close(cx / (mesh.positions.length / 3), 0, 1e-6, 'centred');
+  }
 });
 
 test('the sag warning matches the mesh: none for the default glass, some for a flat shoulder', () => {

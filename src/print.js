@@ -3,7 +3,8 @@ import { WALL, CAP, DS } from './model.js';
 // Printed parts, in millimetres, Z up, each standing on Z = 0.
 // - Body (one print): floor on the bed, lower bulb, throat, upper bulb, and
 //   an open top: the end of the upper bulb is the fill hole, with a flat rim.
-// - Disk: flat, as wide as the rim. Pour the salt in, then glue it on.
+// - Cap: a flat disk, as wide as the rim. Pour the salt in, then glue it on.
+// Each is its own STL.
 export const PETG = 0.00127;                      // g/mm³
 const SEG = 128;                                  // angular segments
 
@@ -84,30 +85,6 @@ function orient(mesh) {
 
 export const bodyMesh = glass => lathe(bodyProfile(glass));
 export const diskMesh = glass => lathe(diskProfile(glass));
-
-export function translate(mesh, dx, dy) {
-  const p = Float64Array.from(mesh.positions);
-  for (let i = 0; i < p.length; i += 3) { p[i] += dx; p[i + 1] += dy; }
-  return { positions: p, indices: mesh.indices };
-}
-export function merge(meshes) {
-  let nv = 0, ni = 0;
-  for (const m of meshes) { nv += m.positions.length; ni += m.indices.length; }
-  const positions = new Float64Array(nv), indices = new Uint32Array(ni);
-  let ov = 0, oi = 0;
-  for (const m of meshes) {
-    positions.set(m.positions, ov);
-    for (let i = 0; i < m.indices.length; i++) indices[oi + i] = m.indices[i] + ov / 3;
-    ov += m.positions.length; oi += m.indices.length;
-  }
-  return { positions, indices };
-}
-
-// Everything for one hourglass on one plate: the body and its disk.
-export function printSet(glass) {
-  const rb = Math.max(...glass.outer()), rd = diskRadius(glass);
-  return merge([bodyMesh(glass), translate(diskMesh(glass), rb + 6 + rd, 0)]);
-}
 
 // Filament for body and disk, grams.
 export function filament(glass) {

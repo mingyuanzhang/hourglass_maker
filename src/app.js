@@ -1,5 +1,5 @@
 import { Glass, END, CAP, THROAT, SALT, MIN_HOLE, MAX_HOLE, MAX_R, flowRate, jamRisk, plan, stateAt, fillForMass, massForFill } from './model.js';
-import { bodyProfile, diskProfile, overhangEdges, printSet, toSTL, filament } from './print.js';
+import { bodyProfile, diskProfile, overhangEdges, bodyMesh, diskMesh, toSTL, filament } from './print.js';
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -115,7 +115,8 @@ class App {
     };
     $('hole').oninput = e => setHole(+e.target.value);
     $('holenum').onchange = e => setHole(parseFloat(e.target.value));
-    $('export').onclick = () => this.export();
+    $('exportBody').onclick = () => this.export('body');
+    $('exportCap').onclick = () => this.export('cap');
     $('calibrate').onclick = () => this.calibrate();
     $('uncalibrate').onclick = () => { this.calibration = 1; store.set('calibration', 1); this.edited(); };
     this.setSpeed(4);
@@ -216,12 +217,17 @@ class App {
     store.set('calibration', this.calibration);
     this.edited();
   }
-  export() {
-    const mesh = printSet(this.glass);
-    const blob = new Blob([toSTL(mesh)], { type: 'model/stl' });
+  // Two files: the body and the cap, each standing on the bed.
+  export(part = 'both') {
+    const name = `hourglass-${Math.round(this.grams)}g-${this.D.toFixed(1)}mm`;
+    if (part !== 'cap') this.download(bodyMesh(this.glass), `${name}-body.stl`, 'Hourglass body, open top up. Units: mm.');
+    if (part !== 'body') this.download(diskMesh(this.glass), `${name}-cap.stl`, 'Hourglass cap: glue over the fill hole. Units: mm.');
+  }
+  download(mesh, filename, header) {
+    const blob = new Blob([toSTL(mesh, header)], { type: 'model/stl' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `hourglass-${Math.round(this.grams)}g-${this.D.toFixed(1)}mm.stl`;
+    a.download = filename;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
