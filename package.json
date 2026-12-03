@@ -1,0 +1,12 @@
+{
+  "name": "hourglass",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shape a salt hourglass to hit a target time, watch it run, then print it.",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "browser-check": "node scripts/build.mjs && node scripts/browser-check.mjs"
+  }
+}
